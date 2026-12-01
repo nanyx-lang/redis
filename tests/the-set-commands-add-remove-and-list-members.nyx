@@ -1,0 +1,33 @@
+-- The set commands add, remove and list members, counting only the ones that change the set
+::install nanyx.redis ./nanyx.redis
+
+import (
+  nanyx.redis/fake as fake
+  nanyx.redis/redis as redis
+)
+
+def session: [Async, Console, Tcp] () -> () = { _ ->
+  match redis.connect("localhost", 6379)
+    | #some(client) ->
+      println(redis.smembers(client, "ids"))
+      println(redis.sadd(client, "ids", ["1", "2", "3"]))
+      println(redis.sadd(client, "ids", ["2", "4"]))
+      println(redis.smembers(client, "ids"))
+      println(redis.srem(client, "ids", ["2", "9"]))
+      println(redis.smembers(client, "ids"))
+      println(redis.srem(client, "nothing", ["1"]))
+      println(redis.srem(client, "ids", ["1", "3", "4"]))
+      println(redis.exists(client, "ids"))
+      println(redis.set(client, "greeting", "hello"))
+      println(redis.sadd(client, "greeting", ["a"]))
+      println(redis.smembers(client, "greeting"))
+
+      println(
+        redis.pipeline(client, [["SADD", "ids", "5"], ["SREM", "ids", "5"], ["SMEMBERS", "ids"]])
+      )
+
+      redis.close(client)
+    | e -> println("{e}")
+}
+
+fake.serve(session)
