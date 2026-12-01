@@ -48,10 +48,11 @@ def main: [Async, Tcp] Request -> Response = { _ ->
 `expire`, the list functions `push`, `pop` and `range`, and the hash functions `hset`, `hget` and `hgetAll` send a
 command and read its reply. `getBytes` and `setBytes` keep values that aren't text, as they are; `get` gives
 `#malformed` for one. `pipeline(client, commands)` sends several commands at once and gives their replies in order.
-`command(client, ["PING"])` sends any other and gives the reply as it is, and `commandBytes` sends bytes. Each gives its answer, or why there is none as a `RedisError`: `#connectionFailed` when the
-connection couldn't be made or failed, `#redisError(message)` when Redis sent an error back, `#malformed` when the
-reply isn't what the command gives, `#closed` when the server closed the connection, and `#cancelled` in a cancelled
-task. None of them crashes the program.
+`command(client, ["PING"])` sends any other and gives the reply as it is, and `commandBytes` sends bytes. Each gives its
+answer, or why there is none as a `RedisError`: `#connectionFailed` when the connection couldn't be made or failed,
+`#redisError(message)` when Redis sent an error back, `#malformed` when the reply isn't what the command gives,
+`#closed` when the server closed the connection, and `#cancelled` in a cancelled task. None of them crashes the
+program.
 
 `nanyx.redis/resp` encodes commands and replies and parses a reply from the bytes read so far, however they are cut.
 
