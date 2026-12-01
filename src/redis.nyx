@@ -77,6 +77,48 @@ export def commandBytes
       | e -> fromTcp(e)
   }
 
+--| The replies to `count` commands, read from `kept`, the bytes read so far, after `done`, those
+  read already, last first: each reply's bytes are taken off the front, and what follows it is
+  kept for the next.
+def repliesFrom
+  : [Async, Tcp] Client, Array(U8), int, list(Reply) -> #some(list(Reply)) | RedisError
+  = { client, kept, count, done ->
+    if count == 0 then #some(list.reverse(done)) else
+      match resp.parse(kept)
+        | #reply(reply, used) -> repliesFrom(
+          client
+          array.skip(kept, used)
+          count - 1
+          [reply, ...done]
+        )
+        | #malformed(why) -> #malformed(why)
+        | #incomplete ->
+          match tcp.read(client.connection, chunkSize)
+            | #some(more) ->
+              if array.isEmpty(more)
+                then #closed
+                else repliesFrom(client, Array[...kept, ...more], count, done)
+            | e -> fromTcp(e)
+  }
+
+--| Sends `commands` at once, each its arguments, the command's name first, and gives their replies,
+  in order, once they have all come: one round trip for them all, rather than one for each. An
+  error reply is a reply here, `#error(message)`, so that one command's failure doesn't hide the
+  others' answers.
+export def pipeline
+  : [Async, Tcp] Client, list(list(string)) -> #some(list(Reply)) | RedisError
+  = { client, commands ->
+    def written = list.fold(
+      commands
+      Array[]
+      { bytes, arguments -> Array[...bytes, ...resp.encode(arguments)] }
+    )
+
+    match tcp.write(client.connection, written)
+      | #ok -> repliesFrom(client, Array[], list.length(commands), [])
+      | e -> fromTcp(e)
+  }
+
 --| Sends the command `arguments`, the command's name first, such as `["PING"]`, and gives Redis's
   reply, or `#redisError` when it sent an error back.
 export def command
@@ -148,6 +190,29 @@ export def get
   : [Async, Tcp] Client, string -> #some(string) | #notFound | RedisError
   = { client, key ->
     text(client, ["GET", key])
+  }
+
+--| The bytes kept under `key`, as they are, whether or not they are text, or `#notFound`.
+export def getBytes
+  : [Async, Tcp] Client, string -> #some(Array(U8)) | #notFound | RedisError
+  = { client, key ->
+    match commandBytes(client, [string.toUtf8("GET"), string.toUtf8(key)])
+      | #some(#bulk(bytes)) -> #some(bytes)
+      | #some(#null) -> #notFound
+      | #some(#error(message)) -> #redisError(message)
+      | #some(other) -> #malformed("GET gave {other}, not a string")
+      | e -> e
+  }
+
+--| Keeps `bytes` under `key`, as they are, in place of what was kept there.
+export def setBytes
+  : [Async, Tcp] Client, string, Array(U8) -> #ok | RedisError
+  = { client, key, bytes ->
+    match commandBytes(client, [string.toUtf8("SET"), string.toUtf8(key), bytes])
+      | #some(#simple("OK")) -> #ok
+      | #some(#error(message)) -> #redisError(message)
+      | #some(other) -> #malformed("SET gave {other}, not OK")
+      | e -> e
   }
 
 --| Keeps `value` under `key`, in place of what was kept there.

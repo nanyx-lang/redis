@@ -2,131 +2,195 @@
   connection is answered by it, so code that uses `nanyx.redis` is tested with no Redis running and
   no network.
 
-  It keeps strings, lists and hashes, and answers `PING`, `GET`, `SET` (with `PX`, whose expiry it
-  ignores), `DEL`, `EXISTS`, `INCR`, `PEXPIRE`, `RPUSH`, `LPOP`, `LRANGE`, `HSET`, `HGET` and
-  `HGETALL` as Redis does, with the errors Redis gives for a value of the wrong type and a command
-  it doesn't know. What a test keeps is forgotten when `body` returns.
+  It keeps strings, lists and hashes as bytes, so a value need not be text, and answers `PING`,
+  `GET`, `SET` (with `PX`, whose expiry it ignores), `DEL`, `EXISTS`, `INCR`, `PEXPIRE`, `RPUSH`,
+  `LPOP`, `LRANGE`, `HSET`, `HGET`, `HGETALL` and `FLUSHDB` as Redis does, with the errors Redis gives
+  for a value of the wrong type, a value that isn't an integer and a command it doesn't know. It
+  answers every whole command a write holds, in order, so a pipeline is answered as Redis answers
+  it, and keeps a command cut short for the write that ends it. What a test keeps is forgotten when
+  `body` returns.
 export module fake
 
 import (
   nanyx/collections
+  nanyx/math as (max, min)
   nanyx/tcp as (Connection, Tcp)
   resp as resp & (Reply)
 )
 
 --| A value the fake keeps under a key.
 type Value =
-  | #text(string)
-  | #items(list(string))
-  | #fields(list((string, string)))
+  | #bytes(Array(U8))
+  | #items(list(Array(U8)))
+  | #fields(list((Array(U8), Array(U8))))
 
 --| What Redis says to a command on a key that holds another kind of value.
 def wrongType: Reply = #error("WRONGTYPE Operation against a key holding the wrong kind of value")
 
---| A bulk string of `text`.
-def bulkOf: string -> Reply = { text ->
-  #bulk(string.toUtf8(text))
+--| What Redis says when a value or an argument isn't an integer.
+def notInteger: Reply = #error("ERR value is not an integer or out of range")
+
+--| The text of `bytes`, as a key or a command's name, or the bytes written out when they aren't
+  UTF-8, which no text is.
+def textOf: Array(U8) -> string = { bytes ->
+  match string.fromUtf8(bytes)
+    | #some(text) -> text
+    | #invalidUtf8 -> "{bytes}"
 }
 
---| The texts of `items`, the bulk strings of a command, or `#malformed`.
-def textsOf: list(Reply), list(string) -> #some(list(string)) | #malformed = { items, done ->
-  match items
-    | [] -> #some(list.reverse(done))
-    | [#bulk(bytes), ...rest] ->
-      match string.fromUtf8(bytes)
-        | #some(text) -> textsOf(rest, [text, ...done])
-        | #invalidUtf8 -> #malformed
-    | _ -> #malformed
+--| The integer `bytes` write, or `#invalidInt`.
+def integerOf: Array(U8) -> #some(int) | #invalidInt = { bytes ->
+  int.fromString(textOf(bytes))
 }
 
---| `stop`, counted from the end when it is negative, as an index into a list of `length` items.
+--| The bulk strings of a command, `items`, after `done`, last first, or `#malformed`.
+def argumentsOf
+  : list(Reply), list(Array(U8)) -> #some(list(Array(U8))) | #malformed
+  = { items, done ->
+    match items
+      | [] -> #some(list.reverse(done))
+      | [#bulk(bytes), ...rest] -> argumentsOf(rest, [bytes, ...done])
+      | _ -> #malformed
+  }
+
+--| `index`, counted from the end when it is negative, into a list of `length` items.
 def fromEnd: int, int -> int = { index, length ->
   if index < 0 then length + index else index
 }
 
---| The reply to `command`, its name in capitals and its arguments, on `kept`, with what is kept
+--| The reply to `INCR` on `key`, with what is kept after it.
+def increment: map(string, Value), string -> (Reply, map(string, Value)) = { kept, key ->
+  def now = match map.get(kept, key)
+    | #some(#bytes(bytes)) -> integerOf(bytes)
+    | #some(_) -> #wrongType
+    | #notFound -> #some(0)
+
+  match now
+    | #some(n) -> (#integer(n + 1), map.insert(kept, key, #bytes(string.toUtf8("{n + 1}"))))
+    | #invalidInt -> (notInteger, kept)
+    | #wrongType -> (wrongType, kept)
+}
+
+--| The reply to `LRANGE` of `key` from `start` to `stop`, both included.
+def rangeOf: map(string, Value), string, Array(U8), Array(U8) -> Reply = { kept, key, start, stop ->
+  match (map.get(kept, key), integerOf(start), integerOf(stop))
+    | (_, #invalidInt, _) -> notInteger
+    | (_, _, #invalidInt) -> notInteger
+    | (#some(#items(items)), #some(from), #some(to)) ->
+      def length = list.length(items)
+      def first = max(fromEnd(from, length), 0)
+      def last = min(fromEnd(to, length), length - 1)
+
+      #array(
+        list.map(list.take(list.skip(items, first), last - first + 1), { item -> #bulk(item) })
+      )
+    | (#some(_), _, _) -> wrongType
+    | (#notFound, _, _) -> #array([])
+}
+
+--| The reply to `HSET` of `field` to `value` in the hash under `key`, with what is kept after it.
+def setField
+  : map(string, Value), string, Array(U8), Array(U8) -> (Reply, map(string, Value))
+  = { kept, key, field, value ->
+    match map.get(kept, key)
+      | #some(#fields(fields)) ->
+        def others = list.filter(fields, { (name, _) -> name != field })
+        def added = if list.length(others) == list.length(fields) then 1 else 0
+        (#integer(added), map.insert(kept, key, #fields(others ++ [(field, value)])))
+      | #some(_) -> (wrongType, kept)
+      | #notFound -> (#integer(1), map.insert(kept, key, #fields([(field, value)])))
+  }
+
+--| The reply to the command `name`, in capitals, with `arguments`, on `kept`, with what is kept
   after it.
 def answer
-  : map(string, Value), string, list(string) -> (Reply, map(string, Value))
+  : map(string, Value), string, list(Array(U8)) -> (Reply, map(string, Value))
   = { kept, name, arguments ->
     match (name, arguments)
       | ("PING", _) -> (#simple("PONG"), kept)
+      | ("FLUSHDB", _) -> (#simple("OK"), map.fromList([]))
       | ("GET", [key]) ->
-        match map.get(kept, key)
-          | #some(#text(text)) -> (bulkOf(text), kept)
+        match map.get(kept, textOf(key))
+          | #some(#bytes(bytes)) -> (#bulk(bytes), kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#null, kept)
-      | ("SET", [key, value, ...]) -> (#simple("OK"), map.insert(kept, key, #text(value)))
+      | ("SET", [key, value, ...]) -> (#simple("OK"), map.insert(kept, textOf(key), #bytes(value)))
       | ("DEL", keys) ->
-        def present = list.filter(keys, { key -> map.containsKey(kept, key) })
-        (#integer(list.length(present)), list.fold(keys, kept, map.remove))
-      | ("EXISTS", [key]) -> (#integer(if map.containsKey(kept, key) then 1 else 0), kept)
-      | ("INCR", [key]) ->
-        def now = match map.get(kept, key)
-          | #some(#text(text)) -> int.fromString(text)
-          | #some(_) -> #invalidInt
-          | #notFound -> #some(0)
-
-        match now
-          | #some(n) -> (#integer(n + 1), map.insert(kept, key, #text("{n + 1}")))
-          | #invalidInt -> (#error("ERR value is not an integer or out of range"), kept)
-      | ("PEXPIRE", [key, _]) -> (#integer(if map.containsKey(kept, key) then 1 else 0), kept)
+        def names = list.map(keys, textOf)
+        def present = list.filter(names, { key -> map.containsKey(kept, key) })
+        (#integer(list.length(present)), list.fold(names, kept, map.remove))
+      | ("EXISTS", [key]) -> (#integer(if map.containsKey(kept, textOf(key)) then 1 else 0), kept)
+      | ("INCR", [key]) -> increment(kept, textOf(key))
+      | ("PEXPIRE", [key, _]) -> (
+        #integer(if map.containsKey(kept, textOf(key)) then 1 else 0)
+        kept
+      )
       | ("RPUSH", [key, ...values]) ->
-        match map.get(kept, key)
+        match map.get(kept, textOf(key))
           | #some(#items(items)) ->
             def all = items ++ values
-            (#integer(list.length(all)), map.insert(kept, key, #items(all)))
+            (#integer(list.length(all)), map.insert(kept, textOf(key), #items(all)))
           | #some(_) -> (wrongType, kept)
-          | #notFound -> (#integer(list.length(values)), map.insert(kept, key, #items(values)))
+          | #notFound -> (
+            #integer(list.length(values))
+            map.insert(kept, textOf(key), #items(values))
+          )
       | ("LPOP", [key]) ->
-        match map.get(kept, key)
+        match map.get(kept, textOf(key))
           | #some(#items([first, ...rest])) ->
-            (
-              bulkOf(first)
-              if list.isEmpty(rest)
-                then map.remove(kept, key)
-                else map.insert(kept, key, #items(rest))
-            )
+            def after = if list.isEmpty(rest)
+              then map.remove(kept, textOf(key))
+              else map.insert(kept, textOf(key), #items(rest))
+
+            (#bulk(first), after)
           | #some(#items([])) -> (#null, kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#null, kept)
-      | ("LRANGE", [key, start, stop]) ->
-        match (map.get(kept, key), int.fromString(start), int.fromString(stop))
-          | (#some(#items(items)), #some(from), #some(to)) ->
-            def length = list.length(items)
-            def first = fromEnd(from, length)
-            def last = fromEnd(to, length)
-            def picked = list.take(list.skip(items, first), last - first + 1)
-            (#array(list.map(picked, bulkOf)), kept)
-          | (#some(#items(_)), _, _) -> (
-            #error("ERR value is not an integer or out of range")
-            kept
-          )
-          | (#some(_), _, _) -> (wrongType, kept)
-          | (#notFound, _, _) -> (#array([]), kept)
-      | ("HSET", [key, field, value]) ->
-        match map.get(kept, key)
-          | #some(#fields(fields)) ->
-            def others = list.filter(fields, { (name, _) -> name != field })
-            def added = if list.length(others) == list.length(fields) then 1 else 0
-            (#integer(added), map.insert(kept, key, #fields(others ++ [(field, value)])))
-          | #some(_) -> (wrongType, kept)
-          | #notFound -> (#integer(1), map.insert(kept, key, #fields([(field, value)])))
+      | ("LRANGE", [key, start, stop]) -> (rangeOf(kept, textOf(key), start, stop), kept)
+      | ("HSET", [key, field, value]) -> setField(kept, textOf(key), field, value)
       | ("HGET", [key, field]) ->
-        match map.get(kept, key)
+        match map.get(kept, textOf(key))
           | #some(#fields(fields)) ->
             match list.find(fields, { (name, _) -> name == field })
-              | #some(_, value) -> (bulkOf(value), kept)
+              | #some(_, value) -> (#bulk(value), kept)
               | #notFound -> (#null, kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#null, kept)
       | ("HGETALL", [key]) ->
-        match map.get(kept, key)
+        match map.get(kept, textOf(key))
           | #some(#fields(fields)) ->
-            (#array(list.flatMap(fields, { (name, value) -> [bulkOf(name), bulkOf(value)] })), kept)
+            (#array(list.flatMap(fields, { (name, value) -> [#bulk(name), #bulk(value)] })), kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#array([]), kept)
       | _ -> (#error("ERR unknown command '{name}'"), kept)
+  }
+
+--| The replies to the whole commands at the front of `incoming`, written, after `written`, with
+  what is kept after them and the bytes of a command not yet whole.
+def answerAll
+  : map(string, Value), Array(U8), Array(U8) -> (Array(U8), map(string, Value), Array(U8))
+  = { kept, incoming, written ->
+    match resp.parse(incoming)
+      | #incomplete -> (written, kept, incoming)
+      | #malformed(_) -> (
+        Array[...written, ...resp.encodeReply(#error("ERR Protocol error"))]
+        kept
+        Array[]
+      )
+      | #reply(command, used) ->
+        def (reply, after) =
+          match command
+            | #array(items) ->
+              match argumentsOf(items, [])
+                | #some([name, ...arguments]) -> answer(
+                  kept
+                  string.uppercase(textOf(name))
+                  arguments
+                )
+                | _ -> (#error("ERR Protocol error"), kept)
+            | _ -> (#error("ERR Protocol error"), kept)
+
+        answerAll(after, array.skip(incoming, used), Array[...written, ...resp.encodeReply(reply)])
   }
 
 --| Runs `body` under a `Tcp` whose every connection is answered by a Redis server kept in memory,
@@ -135,45 +199,39 @@ def answer
 export def serve: [c] ([c, Tcp] () -> a) -> a = { body ->
   memory {
     mut kept: map(string, Value) = map.fromList([])
-    mut waiting: map(int, Array(U8)) = map.fromList([])
+    -- Each open connection's bytes written but not yet a whole command, and its replies not yet read.
+    mut incoming: map(int, Array(U8)) = map.fromList([])
+    mut outgoing: map(int, Array(U8)) = map.fromList([])
     mut opened = 0
 
     use Tcp(
       openConnection = { _, _ ->
         opened := opened + 1
-        waiting := map.insert(waiting, opened, Array[])
+        incoming := map.insert(incoming, opened, Array[])
+        outgoing := map.insert(outgoing, opened, Array[])
         #some(Connection(id = opened))
       }
       writeBytes = { connection, bytes ->
-        match map.get(waiting, connection.id)
-          | #some(pending) ->
-            def reply = match resp.parse(bytes)
-              | #reply(#array(items), _) ->
-                match textsOf(items, [])
-                  | #some([name, ...arguments]) ->
-                    def (answered, after) = answer(kept, string.uppercase(name), arguments)
-                    kept := after
-                    answered
-                  | _ -> #error("ERR Protocol error")
-              | _ -> #error("ERR Protocol error")
-
-            waiting := map.insert(
-              waiting
-              connection.id
-              Array[...pending, ...resp.encodeReply(reply)]
-            )
-
+        match (map.get(incoming, connection.id), map.get(outgoing, connection.id))
+          | (#some(partial), #some(replies)) ->
+            def (written, after, rest) = answerAll(kept, Array[...partial, ...bytes], Array[])
+            kept := after
+            incoming := map.insert(incoming, connection.id, rest)
+            outgoing := map.insert(outgoing, connection.id, Array[...replies, ...written])
             #ok
-          | #notFound -> #other("the connection is closed")
+          | _ -> #other("the connection is closed")
       }
       readBytes = { connection, max ->
-        match map.get(waiting, connection.id)
-          | #some(pending) ->
-            waiting := map.insert(waiting, connection.id, array.skip(pending, max))
-            #some(array.take(pending, max))
+        match map.get(outgoing, connection.id)
+          | #some(replies) ->
+            outgoing := map.insert(outgoing, connection.id, array.skip(replies, max))
+            #some(array.take(replies, max))
           | #notFound -> #other("the connection is closed")
       }
-      closeConnection = { connection -> waiting := map.remove(waiting, connection.id) }
+      closeConnection = { connection ->
+        incoming := map.remove(incoming, connection.id)
+        outgoing := map.remove(outgoing, connection.id)
+      }
     )
 
     body()

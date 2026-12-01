@@ -1,0 +1,31 @@
+-- A pipeline's replies come back in order, and a value of any bytes comes back as it was
+::install nanyx.redis ./nanyx.redis
+
+import (
+  nanyx.redis/fake as fake
+  nanyx.redis/redis as redis
+)
+
+def checks: [Async, Console, Tcp] () -> () = { _ ->
+  match redis.connect("localhost", 6379)
+    | #some(client) ->
+      println(
+        redis.pipeline(
+          client
+          [["SET", "a", "1"], ["INCR", "a"], ["GET", "a"], ["LPOP", "a"], ["GET", "b"]]
+        )
+      )
+
+      def bytes = array.init(300, { i -> U8.fromInt(i % 256) })
+      println(redis.setBytes(client, "bytes", bytes))
+
+      match redis.getBytes(client, "bytes")
+        | #some(back) -> println("{array.length(back)} {back == bytes}")
+        | other -> println("{other}")
+
+      println(redis.get(client, "bytes"))
+      println(redis.getBytes(client, "missing"))
+    | e -> println("{e}")
+}
+
+fake.serve(checks)
