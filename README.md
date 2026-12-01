@@ -17,7 +17,7 @@ That adds `(package = "nanyx.redis", version = "0.1")` to the manifest's `depend
 `nanyx.lock` and downloads it. A script names it in an `::install` line instead:
 
 ```nanyx
-::install nanyx.redis 0.1.0
+::install nanyx.redis 0.1.1
 ```
 
 ## Use
@@ -45,8 +45,8 @@ def main: [Async, Tcp] Request -> Response = { _ ->
 ```
 
 `redis.connect(host, port)` opens a connection. `get`, `set`, `setFor` (with an expiry), `delete`, `exists`, `incr` and
-`expire`, the list functions `push`, `pop` and `range`, and the hash functions `hset`, `hget` and `hgetAll` send a
-command and read its reply. `getBytes` and `setBytes` keep values that aren't text, as they are; `get` gives
+`expire`, the list functions `push`, `pop` and `range`, the hash functions `hset`, `hget` and `hgetAll`, and the set
+functions `sadd`, `srem` and `smembers` send a command and read its reply. `getBytes` and `setBytes` keep values that aren't text, as they are; `get` gives
 `#malformed` for one. `pipeline(client, commands)` sends several commands at once and gives their replies in order.
 `command(client, ["PING"])` sends any other and gives the reply as it is, and `commandBytes` sends bytes. Each gives its
 answer, or why there is none as a `RedisError`: `#connectionFailed` when the connection couldn't be made or failed,
@@ -62,7 +62,7 @@ program.
 answers, so code that uses the client is tested with no Redis running and no network:
 
 ```nanyx
-::install nanyx.redis 0.1.0
+::install nanyx.redis 0.1.1
 
 import nanyx.redis/fake as fake
 import nanyx.redis/redis as redis
@@ -86,7 +86,7 @@ fake.serve(remember)
 scripts talk to `fake.serve`, so no Redis is needed, and CI runs them.
 
 `examples/live.nyx` runs the same kind of checks against a real Redis on `127.0.0.1:6379`: strings, a missing key,
-counters, lists, hashes, errors Redis sends back, a value of every byte, a 300 KB value, a list of 1,000 items and a
+counters, lists, hashes, sets, errors Redis sends back, a value of every byte, a 300 KB value, a list of 1,000 items and a
 pipeline. Given `fake`, it runs them against `fake.serve` instead, and the two print the same. It flushes the server's
 database first. With Docker, from a directory holding `live.nyx` and a copy of this package as `nanyx.redis`:
 

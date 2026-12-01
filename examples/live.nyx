@@ -46,6 +46,20 @@ def checks: [Async, Console, Tcp] () -> () = { _ ->
 
       println("hget: {redis.hget(client, "user", "name")} {redis.hget(client, "user", "missing")}")
       println("hgetAll: {redis.hgetAll(client, "user")}")
+
+      println(
+        "sadd: {redis.sadd(client, "ids", ["1", "2"])} {redis.sadd(client, "ids", ["2", "3"])}"
+      )
+
+      println(
+        "srem: {redis.srem(client, "ids", ["2", "9"])} {redis.srem(client, "missing", ["1"])}"
+      )
+
+      match redis.smembers(client, "ids")
+        | #some(members) -> println("smembers: {list.sort(members)}")
+        | other -> println("smembers: {other}")
+
+      println("set wrong type: {redis.sadd(client, "user", ["a"])}")
       println("unknown: {redis.command(client, ["NOSUCHTHING"])}")
 
       def bytes = everyByte(1000)

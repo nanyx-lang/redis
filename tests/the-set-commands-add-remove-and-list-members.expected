@@ -1,0 +1,13 @@
+#some([])
+#some(3)
+#some(1)
+#some([1, 2, 3, 4])
+#some(1)
+#some([1, 3, 4])
+#some(0)
+#some(3)
+#some(false)
+#ok
+#redisError(WRONGTYPE Operation against a key holding the wrong kind of value)
+#redisError(WRONGTYPE Operation against a key holding the wrong kind of value)
+#some([#integer(1), #integer(1), #array([])])

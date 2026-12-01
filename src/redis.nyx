@@ -303,6 +303,28 @@ export def hgetAll
       | e -> e
   }
 
+--| Adds `members` to the set under `key`, and gives how many of them weren't in it already.
+export def sadd
+  : [Async, Tcp] Client, string, list(string) -> #some(int) | RedisError
+  = { client, key, members ->
+    integer(client, ["SADD", key, ...members])
+  }
+
+--| Removes `members` from the set under `key`, and gives how many of them were in it. Redis removes a
+  set left empty.
+export def srem
+  : [Async, Tcp] Client, string, list(string) -> #some(int) | RedisError
+  = { client, key, members ->
+    integer(client, ["SREM", key, ...members])
+  }
+
+--| The members of the set under `key`, in no order Redis promises, or none when it isn't there.
+export def smembers
+  : [Async, Tcp] Client, string -> #some(list(string)) | RedisError
+  = { client, key ->
+    texts(client, ["SMEMBERS", key])
+  }
+
 --| `flat`, a field then its value, as pairs, after `done`, last first.
 def pairsOf: list(string), list((string, string)) -> list((string, string)) = { flat, done ->
   match flat

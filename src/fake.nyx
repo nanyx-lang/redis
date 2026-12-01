@@ -2,9 +2,10 @@
   connection is answered by it, so code that uses `nanyx.redis` is tested with no Redis running and
   no network.
 
-  It keeps strings, lists and hashes as bytes, so a value need not be text, and answers `PING`,
+  It keeps strings, lists, hashes and sets as bytes, so a value need not be text, and answers `PING`,
   `GET`, `SET` (with `PX`, whose expiry it ignores), `DEL`, `EXISTS`, `INCR`, `PEXPIRE`, `RPUSH`,
-  `LPOP`, `LRANGE`, `HSET`, `HGET`, `HGETALL` and `FLUSHDB` as Redis does, with the errors Redis gives
+  `LPOP`, `LRANGE`, `HSET`, `HGET`, `HGETALL`, `SADD`, `SREM`, `SMEMBERS` (in the order the members
+  were added) and `FLUSHDB` as Redis does, with the errors Redis gives
   for a value of the wrong type, a value that isn't an integer and a command it doesn't know. It
   answers every whole command a write holds, in order, so a pipeline is answered as Redis answers
   it, and keeps a command cut short for the write that ends it. What a test keeps is forgotten when
@@ -23,6 +24,7 @@ type Value =
   | #bytes(Array(U8))
   | #items(list(Array(U8)))
   | #fields(list((Array(U8), Array(U8))))
+  | #members(list(Array(U8)))
 
 --| What Redis says to a command on a key that holds another kind of value.
 def wrongType: Reply = #error("WRONGTYPE Operation against a key holding the wrong kind of value")
@@ -101,6 +103,51 @@ def setField
       | #notFound -> (#integer(1), map.insert(kept, key, #fields([(field, value)])))
   }
 
+--| The reply to `SADD` of `values` to the set under `key`, how many of them weren't in it, with what
+  is kept after it.
+def addMembers
+  : map(string, Value), string, list(Array(U8)) -> (Reply, map(string, Value))
+  = { kept, key, values ->
+    def before = match map.get(kept, key)
+      | #some(#members(members)) -> #some(members)
+      | #some(_) -> #wrongType
+      | #notFound -> #some([])
+
+    match before
+      | #some(members) ->
+        def after = list.fold(
+          values
+          members
+          { all, value ->
+            if list.contains(all, value) then all else all ++ [value]
+          }
+        )
+
+        (
+          #integer(list.length(after) - list.length(members))
+          map.insert(kept, key, #members(after))
+        )
+      | #wrongType -> (wrongType, kept)
+  }
+
+--| The reply to `SREM` of `values` from the set under `key`, how many of them were in it, with what
+  is kept after it: a set left empty is removed, as Redis removes it.
+def removeMembers
+  : map(string, Value), string, list(Array(U8)) -> (Reply, map(string, Value))
+  = { kept, key, values ->
+    match map.get(kept, key)
+      | #some(#members(members)) ->
+        def left = list.filter(members, { member -> not list.contains(values, member) })
+
+        def after = if list.isEmpty(left)
+          then map.remove(kept, key)
+          else map.insert(kept, key, #members(left))
+
+        (#integer(list.length(members) - list.length(left)), after)
+      | #some(_) -> (wrongType, kept)
+      | #notFound -> (#integer(0), kept)
+  }
+
 --| The reply to the command `name`, in capitals, with `arguments`, on `kept`, with what is kept
   after it.
 def answer
@@ -160,6 +207,16 @@ def answer
         match map.get(kept, textOf(key))
           | #some(#fields(fields)) ->
             (#array(list.flatMap(fields, { (name, value) -> [#bulk(name), #bulk(value)] })), kept)
+          | #some(_) -> (wrongType, kept)
+          | #notFound -> (#array([]), kept)
+      | ("SADD", [key, value, ...values]) -> addMembers(kept, textOf(key), [value, ...values])
+      | ("SREM", [key, value, ...values]) -> removeMembers(kept, textOf(key), [value, ...values])
+      | ("SMEMBERS", [key]) ->
+        match map.get(kept, textOf(key))
+          | #some(#members(members)) -> (
+            #array(list.map(members, { member -> #bulk(member) }))
+            kept
+          )
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#array([]), kept)
       | _ -> (#error("ERR unknown command '{name}'"), kept)
