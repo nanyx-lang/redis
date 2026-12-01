@@ -1,0 +1,12 @@
+*3|$3|SET|$8|greeting|$6|héllo|
+*4|+OK|:-3|$-1|$2|é|
+#reply(#array([#bulk([102, 111, 111]), #integer(42), #array([#simple(OK), #null])]), 32)
+#incomplete
+#incomplete
+#incomplete
+#incomplete
+#incomplete
+#incomplete
+#incomplete
+#malformed(a reply can't start with byte 63)
+#malformed('x' isn't a length)

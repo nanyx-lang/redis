@@ -1,0 +1,27 @@
+-- An error Redis sends back is #redisError, and a refused connection is #connectionFailed
+::install nanyx.redis ./nanyx.redis
+
+import (
+  nanyx.redis/fake as fake
+  nanyx.redis/redis as redis
+)
+
+def errors: [Async, Console, Tcp] () -> () = { _ ->
+  match redis.connect("localhost", 6379)
+    | #some(client) ->
+      ignore(redis.set(client, "name", "Ada"))
+      println(redis.incr(client, "name"))
+      println(redis.push(client, "name", ["x"]))
+      println(redis.command(client, ["NOSUCHTHING"]))
+      redis.close(client)
+      println(redis.get(client, "name"))
+    | e -> println("{e}")
+}
+
+fake.serve(errors)
+
+-- Nothing listens on port 1, so the host's own Tcp is refused.
+match redis.connect("localhost", 1)
+  | #connectionFailed(_) -> println("connection failed")
+  | #some(_) -> println("connected")
+  | other -> println("{other}")

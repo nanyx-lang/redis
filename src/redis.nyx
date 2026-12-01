@@ -1,0 +1,311 @@
+--| A client for Redis, written over the `Tcp` context a host provides, so it runs under any host
+  that provides it: the console host and the HTTP host under `nanyx run`.
+
+  [`connect`] opens a connection, and the functions here send a command on it and read its reply:
+  [`get`], [`set`], [`setFor`] (with an expiry), [`delete`], [`exists`], [`incr`], [`expire`], the
+  list functions [`push`], [`pop`] and [`range`], the hash functions [`hset`], [`hget`] and
+  [`hgetAll`], and [`command`] for any other. Each gives its answer, or why there is none as a
+  [`RedisError`]: a connection that failed and an error Redis sent back are different cases, and
+  neither crashes the program. Values are strings that are UTF-8; a reply that isn't is
+  `#malformed`. [`commandBytes`] sends and gives bytes, for values that aren't text.
+export module redis
+
+export resp (Reply)
+
+import (
+  nanyx/async as (Async)
+  nanyx/collections
+  nanyx/tcp as tcp & (Connection, Tcp)
+  resp as resp & (Reply)
+)
+
+--| A connection to a Redis server, which [`connect`] opens and [`close`] closes.
+export type Client = private (connection: Connection)
+
+--| Why a command has no answer: the connection couldn't be made or failed (with what the system
+  said), Redis sent an error back (its message, such as `WRONGTYPE ...`), what came back isn't what
+  the command gives, or isn't RESP, the server closed the connection, or the task it was waited on
+  in was cancelled.
+export type RedisError =
+  | #connectionFailed(string)
+  | #redisError(string)
+  | #malformed(string)
+  | #closed
+  | #cancelled
+
+--| How many bytes are read at a time.
+def chunkSize: int = 16384
+
+--| `error`, a `Tcp` failure, as a [`RedisError`].
+def fromTcp: tcp.TcpError -> RedisError = {
+  | #connectionFailed(message) -> #connectionFailed(message)
+  | #cancelled -> #cancelled
+  | #other(message) -> #connectionFailed(message)
+}
+
+--| Opens a connection to the Redis server on `port` of `host`, such as `connect("localhost", 6379)`.
+export def connect: [Async, Tcp] string, int -> #some(Client) | RedisError = { host, port ->
+  match tcp.connect(host, port)
+    | #some(connection) -> #some(Client(connection = connection))
+    | e -> fromTcp(e)
+}
+
+--| Closes the connection.
+export def close: [Tcp] Client -> () = { client ->
+  tcp.close(client.connection)
+}
+
+--| The reply that `kept`, the bytes read so far, starts, reading more until it is whole.
+def replyFrom: [Async, Tcp] Client, Array(U8) -> #some(Reply) | RedisError = { client, kept ->
+  match resp.parse(kept)
+    | #reply(reply, _) -> #some(reply)
+    | #malformed(why) -> #malformed(why)
+    | #incomplete ->
+      match tcp.read(client.connection, chunkSize)
+        | #some(more) ->
+          if array.isEmpty(more) then #closed else replyFrom(client, Array[...kept, ...more])
+        | e -> fromTcp(e)
+}
+
+--| Sends the command `arguments`, each bytes, and gives Redis's reply, as it is. An error reply is
+  a reply here, `#error(message)`.
+export def commandBytes
+  : [Async, Tcp] Client, list(Array(U8)) -> #some(Reply) | RedisError
+  = { client, arguments ->
+    match tcp.write(client.connection, resp.encodeBytes(arguments))
+      | #ok -> replyFrom(client, Array[])
+      | e -> fromTcp(e)
+  }
+
+--| The replies to `count` commands, read from `kept`, the bytes read so far, after `done`, those
+  read already, last first: each reply's bytes are taken off the front, and what follows it is
+  kept for the next.
+def repliesFrom
+  : [Async, Tcp] Client, Array(U8), int, list(Reply) -> #some(list(Reply)) | RedisError
+  = { client, kept, count, done ->
+    if count == 0 then #some(list.reverse(done)) else
+      match resp.parse(kept)
+        | #reply(reply, used) -> repliesFrom(
+          client
+          array.skip(kept, used)
+          count - 1
+          [reply, ...done]
+        )
+        | #malformed(why) -> #malformed(why)
+        | #incomplete ->
+          match tcp.read(client.connection, chunkSize)
+            | #some(more) ->
+              if array.isEmpty(more)
+                then #closed
+                else repliesFrom(client, Array[...kept, ...more], count, done)
+            | e -> fromTcp(e)
+  }
+
+--| Sends `commands` at once, each its arguments, the command's name first, and gives their replies,
+  in order, once they have all come: one round trip for them all, rather than one for each. An
+  error reply is a reply here, `#error(message)`, so that one command's failure doesn't hide the
+  others' answers.
+export def pipeline
+  : [Async, Tcp] Client, list(list(string)) -> #some(list(Reply)) | RedisError
+  = { client, commands ->
+    def written = list.fold(
+      commands
+      Array[]
+      { bytes, arguments -> Array[...bytes, ...resp.encode(arguments)] }
+    )
+
+    match tcp.write(client.connection, written)
+      | #ok -> repliesFrom(client, Array[], list.length(commands), [])
+      | e -> fromTcp(e)
+  }
+
+--| Sends the command `arguments`, the command's name first, such as `["PING"]`, and gives Redis's
+  reply, or `#redisError` when it sent an error back.
+export def command
+  : [Async, Tcp] Client, list(string) -> #some(Reply) | RedisError
+  = { client, arguments ->
+    match commandBytes(client, list.map(arguments, string.toUtf8))
+      | #some(#error(message)) -> #redisError(message)
+      | other -> other
+  }
+
+--| The text of `bytes`, or `#malformed` when they aren't UTF-8.
+def textOf: Array(U8) -> #some(string) | RedisError = { bytes ->
+  match string.fromUtf8(bytes)
+    | #some(text) -> #some(text)
+    | #invalidUtf8 -> #malformed("a value isn't UTF-8")
+}
+
+--| The integer `arguments` gives back.
+def integer: [Async, Tcp] Client, list(string) -> #some(int) | RedisError = { client, arguments ->
+  match command(client, arguments)
+    | #some(#integer(n)) -> #some(n)
+    | #some(other) -> #malformed("{list.head(arguments)} gave {other}, not an integer")
+    | e -> e
+}
+
+--| `#ok` once `arguments` is answered `OK`.
+def ok: [Async, Tcp] Client, list(string) -> #ok | RedisError = { client, arguments ->
+  match command(client, arguments)
+    | #some(#simple("OK")) -> #ok
+    | #some(other) -> #malformed("{list.head(arguments)} gave {other}, not OK")
+    | e -> e
+}
+
+--| The text `arguments` gives back, or `#notFound` for a null.
+def text
+  : [Async, Tcp] Client, list(string) -> #some(string) | #notFound | RedisError
+  = { client, arguments ->
+    match command(client, arguments)
+      | #some(#bulk(bytes)) -> textOf(bytes)
+      | #some(#null) -> #notFound
+      | #some(other) -> #malformed("{list.head(arguments)} gave {other}, not a string")
+      | e -> e
+  }
+
+--| The texts `arguments` gives back, as an array of bulk strings.
+def texts
+  : [Async, Tcp] Client, list(string) -> #some(list(string)) | RedisError
+  = { client, arguments ->
+    match command(client, arguments)
+      | #some(#array(items)) -> textsOf(items, [])
+      | #some(#null) -> #some([])
+      | #some(other) -> #malformed("{list.head(arguments)} gave {other}, not an array")
+      | e -> e
+  }
+
+--| The text of each of `items`, after `done`, the ones before them, last first.
+def textsOf: list(Reply), list(string) -> #some(list(string)) | RedisError = { items, done ->
+  match items
+    | [] -> #some(list.reverse(done))
+    | [#bulk(bytes), ...rest] ->
+      match textOf(bytes)
+        | #some(text) -> textsOf(rest, [text, ...done])
+        | e -> e
+    | [other, ...] -> #malformed("{other} isn't a string")
+}
+
+--| The value kept under `key`, or `#notFound` when there is none.
+export def get
+  : [Async, Tcp] Client, string -> #some(string) | #notFound | RedisError
+  = { client, key ->
+    text(client, ["GET", key])
+  }
+
+--| The bytes kept under `key`, as they are, whether or not they are text, or `#notFound`.
+export def getBytes
+  : [Async, Tcp] Client, string -> #some(Array(U8)) | #notFound | RedisError
+  = { client, key ->
+    match commandBytes(client, [string.toUtf8("GET"), string.toUtf8(key)])
+      | #some(#bulk(bytes)) -> #some(bytes)
+      | #some(#null) -> #notFound
+      | #some(#error(message)) -> #redisError(message)
+      | #some(other) -> #malformed("GET gave {other}, not a string")
+      | e -> e
+  }
+
+--| Keeps `bytes` under `key`, as they are, in place of what was kept there.
+export def setBytes
+  : [Async, Tcp] Client, string, Array(U8) -> #ok | RedisError
+  = { client, key, bytes ->
+    match commandBytes(client, [string.toUtf8("SET"), string.toUtf8(key), bytes])
+      | #some(#simple("OK")) -> #ok
+      | #some(#error(message)) -> #redisError(message)
+      | #some(other) -> #malformed("SET gave {other}, not OK")
+      | e -> e
+  }
+
+--| Keeps `value` under `key`, in place of what was kept there.
+export def set: [Async, Tcp] Client, string, string -> #ok | RedisError = { client, key, value ->
+  ok(client, ["SET", key, value])
+}
+
+--| Keeps `value` under `key` for `time`, after which Redis removes it: `setFor(client, "session",
+  token, 30min)`. The time is counted in whole milliseconds.
+export def setFor
+  : [Async, Tcp] Client, string, string, Time(int) -> #ok | RedisError
+  = { client, key, value, time ->
+    ok(client, ["SET", key, value, "PX", "{time // 1ms}"])
+  }
+
+--| Removes `keys`, and gives how many of them were there.
+export def delete: [Async, Tcp] Client, list(string) -> #some(int) | RedisError = { client, keys ->
+  integer(client, ["DEL", ...keys])
+}
+
+--| Whether something is kept under `key`.
+export def exists: [Async, Tcp] Client, string -> #some(bool) | RedisError = { client, key ->
+  match integer(client, ["EXISTS", key])
+    | #some(n) -> #some(n > 0)
+    | e -> e
+}
+
+--| Adds one to the integer kept under `key`, starting from 0, and gives what it is now.
+export def incr: [Async, Tcp] Client, string -> #some(int) | RedisError = { client, key ->
+  integer(client, ["INCR", key])
+}
+
+--| Has Redis remove `key` after `time`, counted in whole milliseconds; `#notFound` when nothing is
+  kept under it.
+export def expire
+  : [Async, Tcp] Client, string, Time(int) -> #ok | #notFound | RedisError
+  = { client, key, time ->
+    match integer(client, ["PEXPIRE", key, "{time // 1ms}"])
+      | #some(1) -> #ok
+      | #some(_) -> #notFound
+      | e -> e
+  }
+
+--| Adds `values` to the end of the list under `key`, and gives its length now.
+export def push
+  : [Async, Tcp] Client, string, list(string) -> #some(int) | RedisError
+  = { client, key, values ->
+    integer(client, ["RPUSH", key, ...values])
+  }
+
+--| Takes the first value off the list under `key`, or `#notFound` when it is empty or isn't there.
+export def pop
+  : [Async, Tcp] Client, string -> #some(string) | #notFound | RedisError
+  = { client, key ->
+    text(client, ["LPOP", key])
+  }
+
+--| The values of the list under `key` from `start` to `stop`, both counted from 0 and both included;
+  a negative one counts from the end, so `range(client, key, 0, -1)` is the whole list.
+export def range
+  : [Async, Tcp] Client, string, int, int -> #some(list(string)) | RedisError
+  = { client, key, start, stop ->
+    texts(client, ["LRANGE", key, "{start}", "{stop}"])
+  }
+
+--| Keeps `value` under `field` of the hash under `key`.
+export def hset
+  : [Async, Tcp] Client, string, string, string -> #ok | RedisError
+  = { client, key, field, value ->
+    match integer(client, ["HSET", key, field, value])
+      | #some(_) -> #ok
+      | e -> e
+  }
+
+--| The value under `field` of the hash under `key`, or `#notFound`.
+export def hget
+  : [Async, Tcp] Client, string, string -> #some(string) | #notFound | RedisError
+  = { client, key, field ->
+    text(client, ["HGET", key, field])
+  }
+
+--| The fields of the hash under `key`, each with its value, in the order Redis gives them.
+export def hgetAll
+  : [Async, Tcp] Client, string -> #some(list((string, string))) | RedisError
+  = { client, key ->
+    match texts(client, ["HGETALL", key])
+      | #some(flat) -> #some(pairsOf(flat, []))
+      | e -> e
+  }
+
+--| `flat`, a field then its value, as pairs, after `done`, last first.
+def pairsOf: list(string), list((string, string)) -> list((string, string)) = { flat, done ->
+  match flat
+    | [field, value, ...rest] -> pairsOf(rest, [(field, value), ...done])
+    | _ -> list.reverse(done)
+}

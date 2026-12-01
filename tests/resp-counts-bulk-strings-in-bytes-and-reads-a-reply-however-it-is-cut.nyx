@@ -1,0 +1,22 @@
+-- RESP counts bulk strings in bytes, and a reply is read however its bytes are cut
+::install nanyx.redis ./nanyx.redis
+
+import nanyx.redis/resp as resp
+
+def show = { (bytes: Array(U8)) ->
+  match string.fromUtf8(bytes)
+    | #some(text) -> println(string.replace(text, pattern = "\r\n", replacement = "|"))
+    | #invalidUtf8 -> println("not UTF-8")
+}
+
+show(resp.encode(["SET", "greeting", "héllo"]))
+show(resp.encodeReply(#array([#simple("OK"), #integer(-3), #null, #bulk(string.toUtf8("é"))])))
+
+def whole = string.toUtf8("*3\r\n$3\r\nfoo\r\n:42\r\n*2\r\n+OK\r\n$-1\r\nextra")
+
+println(resp.parse(whole))
+
+for [0, 1, 4, 9, 14, 20, 26] | cut -> println(resp.parse(array.take(whole, cut)))
+
+println(resp.parse(string.toUtf8("?what\r\n")))
+println(resp.parse(string.toUtf8("$x\r\n")))

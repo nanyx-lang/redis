@@ -1,0 +1,36 @@
+-- The typed commands store and read strings, counters, lists and hashes
+::install nanyx.redis ./nanyx.redis
+
+import (
+  nanyx.redis/fake as fake
+  nanyx.redis/redis as redis
+)
+
+def session: [Async, Console, Tcp] () -> () = { _ ->
+  match redis.connect("localhost", 6379)
+    | #some(client) ->
+      println(redis.get(client, "greeting"))
+      println(redis.set(client, "greeting", "héllo"))
+      println(redis.get(client, "greeting"))
+      println(redis.setFor(client, "session", "token", 30min))
+      println(redis.exists(client, "session"))
+      println(redis.expire(client, "session", 5s))
+      println(redis.expire(client, "nothing", 5s))
+      println(redis.incr(client, "visits"))
+      println(redis.incr(client, "visits"))
+      println(redis.delete(client, ["visits", "nothing"]))
+      println(redis.exists(client, "visits"))
+      println(redis.push(client, "queue", ["a", "b", "c"]))
+      println(redis.pop(client, "queue"))
+      println(redis.range(client, "queue", 0, -1))
+      println(redis.hset(client, "user", "name", "Ada"))
+      println(redis.hset(client, "user", "lang", "Nanyx"))
+      println(redis.hget(client, "user", "name"))
+      println(redis.hget(client, "user", "missing"))
+      println(redis.hgetAll(client, "user"))
+      println(redis.command(client, ["PING"]))
+      redis.close(client)
+    | e -> println("{e}")
+}
+
+fake.serve(session)

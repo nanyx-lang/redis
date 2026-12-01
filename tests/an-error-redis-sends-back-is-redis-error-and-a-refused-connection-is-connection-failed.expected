@@ -1,0 +1,5 @@
+#redisError(ERR value is not an integer or out of range)
+#redisError(WRONGTYPE Operation against a key holding the wrong kind of value)
+#redisError(ERR unknown command 'NOSUCHTHING')
+#connectionFailed(the connection is closed)
+connection failed

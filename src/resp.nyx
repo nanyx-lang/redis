@@ -1,0 +1,152 @@
+--| RESP, the protocol Redis speaks: a command written as an array of bulk strings, and a reply read
+  from the bytes a connection gives, however they are cut into reads.
+
+  [`encode`] writes a command's bytes, and [`parse`] reads one reply from the front of what has
+  been read, or says it needs more. Bulk strings are counted in bytes, so a value is kept as it
+  came, `Array(U8)`, and made a string only when asked.
+export module resp
+
+import nanyx/collections
+
+--| A reply: a simple string such as `OK`, an error Redis sent back, an integer, a bulk string's
+  bytes, an array of replies, or the null bulk string or array, which Redis sends for a key that
+  isn't there.
+export type Reply =
+  | #simple(string)
+  | #error(string)
+  | #integer(int)
+  | #bulk(Array(U8))
+  | #array(list(Reply))
+  | #null
+
+--| What [`parse`] found at the front of the bytes it was given: a reply and how many bytes it took,
+  more bytes needed before there is a whole one, or bytes that aren't RESP, with why.
+export type Parsed =
+  | #reply(Reply, int)
+  | #incomplete
+  | #malformed(string)
+
+--| The bytes of `text`, then `\r\n`.
+def line: string -> Array(U8) = { text ->
+  string.toUtf8(text ++ "\r\n")
+}
+
+--| `argument` as a bulk string: its length in bytes, then its bytes.
+def bulk: Array(U8) -> Array(U8) = { argument ->
+  Array[...line("${array.length(argument)}"), ...argument, ...line("")]
+}
+
+--| The bytes of the command `arguments`, the command's name first: an array of bulk strings, so
+  `encode(["SET", "greeting", "héllo"])` counts `héllo` as six bytes.
+export def encode: list(string) -> Array(U8) = { arguments ->
+  encodeBytes(list.map(arguments, string.toUtf8))
+}
+
+--| The bytes of the command `arguments`, each already bytes, as [`encode`] writes them.
+export def encodeBytes: list(Array(U8)) -> Array(U8) = { arguments ->
+  def header = line("*{list.length(arguments)}")
+  list.fold(list.map(arguments, bulk), header, { written, part -> Array[...written, ...part] })
+}
+
+--| The bytes of `reply`, as Redis writes it: what a server, such as a fake one in a test, sends back.
+export def encodeReply: Reply -> Array(U8) = {
+  | #simple(text) -> line("+{text}")
+  | #error(message) -> line("-{message}")
+  | #integer(n) -> line(":{n}")
+  | #bulk(bytes) -> bulk(bytes)
+  | #null -> line("$-1")
+  | #array(items) ->
+    list.fold(
+      items
+      line("*{list.length(items)}")
+      { written, item -> Array[...written, ...encodeReply(item)] }
+    )
+}
+
+--| The byte at `i` of `bytes`, or -1 past its end.
+def byteAt: Array(U8), int -> int = { bytes, i ->
+  match array.at(bytes, i)
+    | #some(byte) -> U8.toInt(byte)
+    | #notFound -> -1
+}
+
+--| Where the `\r\n` in `bytes` from `from` on starts, or `#notFound`.
+def lineEnd: Array(U8), int -> #some(int) | #notFound = { bytes, from ->
+  if from + 1 >= array.length(bytes)
+    then #notFound
+    else if byteAt(bytes, from) == 13 and byteAt(bytes, from + 1) == 10
+      then #some(from)
+      else lineEnd(bytes, from + 1)
+}
+
+--| The text of the bytes of `bytes` from `from` up to `to`.
+def textBetween: Array(U8), int, int -> #some(string) | #invalidUtf8 = { bytes, from, to ->
+  string.fromUtf8(Array[...array.slice(bytes, from, to)])
+}
+
+--| The reply at `at` in `bytes`, and where it ends, or that it isn't all there yet.
+def replyAt
+  : Array(U8), int -> #reply(Reply, int) | #incomplete | #malformed(string)
+  = { bytes, at ->
+    match lineEnd(bytes, at + 1)
+      | #notFound -> #incomplete
+      | #some(end) ->
+        def kind = byteAt(bytes, at)
+
+        match textBetween(bytes, at + 1, end)
+          | #invalidUtf8 -> #malformed("a reply's line isn't UTF-8")
+          | #some(text) ->
+            if kind == 43
+              then #reply(#simple(text), end + 2)
+              else if kind == 45
+                then #reply(#error(text), end + 2)
+                else if kind == 58
+                  then numberReply(text, end + 2, { n, after -> #reply(#integer(n), after) })
+                  else if kind == 36
+                    then numberReply(text, end + 2, { n, after -> bulkAt(bytes, n, after) })
+                    else if kind == 42
+                      then numberReply(text, end + 2, { n, after -> arrayAt(bytes, n, after, []) })
+                      else #malformed("a reply can't start with byte {kind}")
+  }
+
+--| What `next` makes of the number `text` writes and `after`, or why `text` isn't a number.
+def numberReply
+  : string,
+    int,
+    (int, int -> #reply(Reply, int) | #incomplete | #malformed(string))
+    -> #reply(Reply, int) | #incomplete | #malformed(string)
+  = { text, after, next ->
+    match int.fromString(text)
+      | #some(n) -> next(n, after)
+      | #invalidInt -> #malformed("'{text}' isn't a length")
+  }
+
+--| The bulk string of `length` bytes at `at`, followed by `\r\n`, or the null one for a length of -1.
+def bulkAt
+  : Array(U8), int, int -> #reply(Reply, int) | #incomplete | #malformed(string)
+  = { bytes, length, at ->
+    if length < 0
+      then #reply(#null, at)
+      else if array.length(bytes) < at + length + 2
+        then #incomplete
+        else #reply(#bulk(Array[...array.slice(bytes, at, at + length)]), at + length + 2)
+  }
+
+--| The array of `count` replies from `at`, after `items`, the ones read, last first; or the null array
+  for a count of -1.
+def arrayAt
+  : Array(U8), int, int, list(Reply) -> #reply(Reply, int) | #incomplete | #malformed(string)
+  = { bytes, count, at, items ->
+    if count < 0
+      then #reply(#null, at)
+      else if count == 0 then #reply(#array(list.reverse(items)), at) else
+        match replyAt(bytes, at)
+          | #reply(item, after) -> arrayAt(bytes, count - 1, after, [item, ...items])
+          | other -> other
+  }
+
+--| The reply at the front of `bytes`, with how many bytes it took; or `#incomplete` when they hold
+  only part of one, so that the caller reads more and tries again.
+export def parse: Array(U8) -> Parsed = { bytes ->
+  if array.isEmpty(bytes) then #incomplete else replyAt(bytes, 0)
+}

@@ -1,0 +1,88 @@
+-- Runs nanyx.redis against a Redis server on 127.0.0.1:6379, or against `fake.serve` given `fake`:
+--
+--   docker run --rm -d -p 6379:6379 --name nyx-redis redis
+--   nanyx run live.nyx           (from a directory holding this file and the package as ./nanyx.redis)
+--   nanyx run live.nyx fake      (the same checks against the fake, which should print the same)
+--   docker stop nyx-redis
+--
+-- It flushes the server's database first, so don't point it at one whose data you want.
+::install nanyx.redis ./nanyx.redis
+
+import (
+  nanyx.redis/fake as fake
+  nanyx.redis/redis as redis
+)
+
+--| `count` bytes, each its index's low eight bits: every byte value, NUL, CR and LF among them.
+def everyByte: int -> Array(U8) = { count ->
+  array.init(count, { i -> U8.fromInt(i % 256) })
+}
+
+def checks: [Async, Console, Tcp] () -> () = { _ ->
+  match redis.connect("127.0.0.1", 6379)
+    | #some(client) ->
+      ignore(redis.command(client, ["FLUSHDB"]))
+      println("ping: {redis.command(client, ["PING"])}")
+      println("missing: {redis.get(client, "missing")}")
+      println("set: {redis.set(client, "greeting", "héllo, wörld ☕")}")
+      println("get: {redis.get(client, "greeting")}")
+      println("incr: {redis.incr(client, "visits")} {redis.incr(client, "visits")}")
+      println("incr a string: {redis.incr(client, "greeting")}")
+      println("delete: {redis.delete(client, ["visits", "missing"])}")
+      println("exists: {redis.exists(client, "visits")} {redis.exists(client, "greeting")}")
+
+      println(
+        "expire: {redis.expire(client, "greeting", 1min)} {redis.expire(client, "missing", 1min)}"
+      )
+
+      println("setFor: {redis.setFor(client, "session", "token", 30s)}")
+      println("push: {redis.push(client, "queue", ["a", "b", "c"])}")
+      println("wrong type: {redis.get(client, "queue")}")
+      println("pop: {redis.pop(client, "queue")}")
+      println("range: {redis.range(client, "queue", 0, -1)} {redis.range(client, "queue", -1, -1)}")
+
+      println("hset: {redis.hset(client, "user", "name", "Ada")}")
+      println("hset again: {redis.hset(client, "user", "name", "Grace")}")
+
+      println("hget: {redis.hget(client, "user", "name")} {redis.hget(client, "user", "missing")}")
+      println("hgetAll: {redis.hgetAll(client, "user")}")
+      println("unknown: {redis.command(client, ["NOSUCHTHING"])}")
+
+      def bytes = everyByte(1000)
+      println("set bytes: {redis.setBytes(client, "bytes", bytes)}")
+
+      match redis.getBytes(client, "bytes")
+        | #some(back) -> println("bytes back: {array.length(back)} {back == bytes}")
+        | other -> println("bytes back: {other}")
+
+      println("not text: {redis.get(client, "bytes")}")
+
+      def long = string.repeat("0123456789", 30_000)
+      println("set long: {redis.set(client, "long", long)}")
+
+      match redis.get(client, "long")
+        | #some(back) -> println("long back: {string.length(back)} {back == long}")
+        | other -> println("long back: {other}")
+
+      def many = list.map(list.fromSeq(1..1000), { n -> "item {n}" })
+      println("push many: {redis.push(client, "many", many)}")
+
+      match redis.range(client, "many", 0, -1)
+        | #some(items) -> println("range many: {list.length(items)} {items == many}")
+        | other -> println("range many: {other}")
+
+      def piped = redis.pipeline(
+        client
+        [["SET", "a", "1"], ["INCR", "a"], ["GET", "a"], ["LPOP", "nothing"], ["INCR", "queue"]]
+      )
+
+      println("pipeline: {piped}")
+      println("after the pipeline: {redis.get(client, "a")}")
+      redis.close(client)
+      println("closed: {redis.get(client, "a")}")
+    | e -> println("connect: {e}")
+}
+
+match args()
+  | ["fake", ..._] -> fake.serve(checks)
+  | _ -> checks()
