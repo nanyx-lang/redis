@@ -1,0 +1,20 @@
+#notFound
+#ok
+#some(héllo)
+#ok
+#some(true)
+#ok
+#notFound
+#some(1)
+#some(2)
+#some(1)
+#some(false)
+#some(3)
+#some(a)
+#some([b, c])
+#ok
+#ok
+#some(Ada)
+#notFound
+#some([(name, Ada), (lang, Nanyx)])
+#some(#simple(PONG))

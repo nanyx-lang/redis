@@ -1,0 +1,10 @@
+(
+  package = (
+    name = "nanyx.redis"
+    version = "0.1.0"
+    repository = "nanyx-lang/redis"
+    nanyx = "0.67"
+    sources = ["src/**/*.nyx"]
+  )
+)
+
