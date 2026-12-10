@@ -227,7 +227,9 @@ def answer
 --| The replies to the whole commands at the front of `incoming`, written, after `written`, with
   what is kept after them and the bytes of a command not yet whole.
 def answerAll
-  : Map(string, Value), Array(UInt8), Array(UInt8)
+  : Map(string, Value),
+    Array(UInt8),
+    Array(UInt8)
     -> (Array(UInt8), Map(string, Value), Array(UInt8))
   = { kept, incoming, written ->
     match resp.parse(incoming)
