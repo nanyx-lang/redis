@@ -3,7 +3,7 @@
 
   [`encode`] writes a command's bytes, and [`parse`] reads one reply from the front of what has
   been read, or says it needs more. Bulk strings are counted in bytes, so a value is kept as it
-  came, `Array(U8)`, and made a string only when asked.
+  came, `Array(UInt8)`, and made a string only when asked.
 export module resp
 
 import nanyx/collections
@@ -15,7 +15,7 @@ export type Reply =
   | #simple(string)
   | #error(string)
   | #integer(int)
-  | #bulk(Array(U8))
+  | #bulk(Array(UInt8))
   | #array(list(Reply))
   | #null
 
@@ -27,29 +27,29 @@ export type Parsed =
   | #malformed(string)
 
 --| The bytes of `text`, then `\r\n`.
-def line: string -> Array(U8) = { text ->
+def line: string -> Array(UInt8) = { text ->
   string.toUtf8(text ++ "\r\n")
 }
 
 --| `argument` as a bulk string: its length in bytes, then its bytes.
-def bulk: Array(U8) -> Array(U8) = { argument ->
+def bulk: Array(UInt8) -> Array(UInt8) = { argument ->
   Array[...line("${array.length(argument)}"), ...argument, ...line("")]
 }
 
 --| The bytes of the command `arguments`, the command's name first: an array of bulk strings, so
   `encode(["SET", "greeting", "héllo"])` counts `héllo` as six bytes.
-export def encode: list(string) -> Array(U8) = { arguments ->
+export def encode: list(string) -> Array(UInt8) = { arguments ->
   encodeBytes(list.map(arguments, string.toUtf8))
 }
 
 --| The bytes of the command `arguments`, each already bytes, as [`encode`] writes them.
-export def encodeBytes: list(Array(U8)) -> Array(U8) = { arguments ->
+export def encodeBytes: list(Array(UInt8)) -> Array(UInt8) = { arguments ->
   def header = line("*{list.length(arguments)}")
   list.fold(list.map(arguments, bulk), header, { written, part -> Array[...written, ...part] })
 }
 
 --| The bytes of `reply`, as Redis writes it: what a server, such as a fake one in a test, sends back.
-export def encodeReply: Reply -> Array(U8) = {
+export def encodeReply: Reply -> Array(UInt8) = {
   | #simple(text) -> line("+{text}")
   | #error(message) -> line("-{message}")
   | #integer(n) -> line(":{n}")
@@ -64,14 +64,14 @@ export def encodeReply: Reply -> Array(U8) = {
 }
 
 --| The byte at `i` of `bytes`, or -1 past its end.
-def byteAt: Array(U8), int -> int = { bytes, i ->
+def byteAt: Array(UInt8), int -> int = { bytes, i ->
   match array.at(bytes, i)
-    | #some(byte) -> U8.toInt(byte)
+    | #some(byte) -> UInt8.toInt(byte)
     | #notFound -> -1
 }
 
 --| Where the `\r\n` in `bytes` from `from` on starts, or `#notFound`.
-def lineEnd: Array(U8), int -> #some(int) | #notFound = { bytes, from ->
+def lineEnd: Array(UInt8), int -> #some(int) | #notFound = { bytes, from ->
   if from + 1 >= array.length(bytes)
     then #notFound
     else if byteAt(bytes, from) == 13 and byteAt(bytes, from + 1) == 10
@@ -80,13 +80,13 @@ def lineEnd: Array(U8), int -> #some(int) | #notFound = { bytes, from ->
 }
 
 --| The text of the bytes of `bytes` from `from` up to `to`.
-def textBetween: Array(U8), int, int -> #some(string) | #invalidUtf8 = { bytes, from, to ->
+def textBetween: Array(UInt8), int, int -> #some(string) | #invalidUtf8 = { bytes, from, to ->
   string.fromUtf8(array.take(array.skip(bytes, from), to - from))
 }
 
 --| The reply at `at` in `bytes`, and where it ends, or that it isn't all there yet.
 def replyAt
-  : Array(U8), int -> #reply(Reply, int) | #incomplete | #malformed(string)
+  : Array(UInt8), int -> #reply(Reply, int) | #incomplete | #malformed(string)
   = { bytes, at ->
     match lineEnd(bytes, at + 1)
       | #notFound -> #incomplete
@@ -123,7 +123,7 @@ def numberReply
 
 --| The bulk string of `length` bytes at `at`, followed by `\r\n`, or the null one for a length of -1.
 def bulkAt
-  : Array(U8), int, int -> #reply(Reply, int) | #incomplete | #malformed(string)
+  : Array(UInt8), int, int -> #reply(Reply, int) | #incomplete | #malformed(string)
   = { bytes, length, at ->
     if length < 0
       then #reply(#null, at)
@@ -135,7 +135,7 @@ def bulkAt
 --| The array of `count` replies from `at`, after `items`, the ones read, last first; or the null array
   for a count of -1.
 def arrayAt
-  : Array(U8), int, int, list(Reply) -> #reply(Reply, int) | #incomplete | #malformed(string)
+  : Array(UInt8), int, int, list(Reply) -> #reply(Reply, int) | #incomplete | #malformed(string)
   = { bytes, count, at, items ->
     if count < 0
       then #reply(#null, at)
@@ -147,6 +147,6 @@ def arrayAt
 
 --| The reply at the front of `bytes`, with how many bytes it took; or `#incomplete` when they hold
   only part of one, so that the caller reads more and tries again.
-export def parse: Array(U8) -> Parsed = { bytes ->
+export def parse: Array(UInt8) -> Parsed = { bytes ->
   if array.isEmpty(bytes) then #incomplete else replyAt(bytes, 0)
 }

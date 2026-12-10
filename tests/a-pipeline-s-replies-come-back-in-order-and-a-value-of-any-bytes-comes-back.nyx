@@ -16,7 +16,7 @@ def checks: [Async, Console, Tcp] () -> () = { _ ->
         )
       )
 
-      def bytes = array.init(300, { i -> U8.fromInt(i % 256) })
+      def bytes = array.init(300, { i -> UInt8.fromInt(i % 256) })
       println(redis.setBytes(client, "bytes", bytes))
 
       match redis.getBytes(client, "bytes")
