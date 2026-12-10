@@ -3,7 +3,7 @@
 
 import nanyx.redis/resp as resp
 
-def show = { (bytes: Array(U8)) ->
+def show = { (bytes: Array(UInt8)) ->
   match string.fromUtf8(bytes)
     | #some(text) -> println(string.replace(text, pattern = "\r\n", replacement = "|"))
     | #invalidUtf8 -> println("not UTF-8")
