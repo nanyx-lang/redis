@@ -17,7 +17,7 @@ That adds `(package = "nanyx.redis", version = "0.1")` to the manifest's `depend
 `nanyx.lock` and downloads it. A script names it in an `::install` line instead:
 
 ```nanyx
-::install nanyx.redis 0.1.3
+::install nanyx.redis 0.2.0
 ```
 
 ## Use
@@ -62,7 +62,7 @@ program.
 answers, so code that uses the client is tested with no Redis running and no network:
 
 ```nanyx
-::install nanyx.redis 0.1.3
+::install nanyx.redis 0.2.0
 
 import nanyx.redis/fake as fake
 import nanyx.redis/redis as redis
