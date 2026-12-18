@@ -145,7 +145,7 @@ def integer: [Async, Tcp] Client, list(string) -> #some(int) | RedisError = { cl
 }
 
 --| `#ok` once `arguments` is answered `OK`.
-def ok: [Async, Tcp] Client, list(string) -> #ok | RedisError = { client, arguments ->
+def okReply: [Async, Tcp] Client, list(string) -> #ok | RedisError = { client, arguments ->
   match command(client, arguments)
     | #some(#simple("OK")) -> #ok
     | #some(other) -> #malformed("{list.head(arguments)} gave {other}, not OK")
@@ -217,7 +217,7 @@ export def setBytes
 
 --| Keeps `value` under `key`, in place of what was kept there.
 export def set: [Async, Tcp] Client, string, string -> #ok | RedisError = { client, key, value ->
-  ok(client, ["SET", key, value])
+  okReply(client, ["SET", key, value])
 }
 
 --| Keeps `value` under `key` for `time`, after which Redis removes it: `setFor(client, "session",
@@ -225,7 +225,7 @@ export def set: [Async, Tcp] Client, string, string -> #ok | RedisError = { clie
 export def setFor
   : [Async, Tcp] Client, string, string, Time(int) -> #ok | RedisError
   = { client, key, value, time ->
-    ok(client, ["SET", key, value, "PX", "{time // 1ms}"])
+    okReply(client, ["SET", key, value, "PX", "{time // 1ms}"])
   }
 
 --| Removes `keys`, and gives how many of them were there.
