@@ -1,6 +1,6 @@
 package = (
   name = "nanyx.redis"
-  version = "0.3.0"
+  version = "0.3.1"
   description = "A Redis client written in Nanyx over the Tcp context the hosts provide, with a fake Redis for tests"
   license = "MIT"
   repository = "nanyx-lang/redis"
