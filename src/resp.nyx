@@ -56,11 +56,9 @@ export def encodeReply: Reply -> Array(UInt8) = {
   | #bulk(bytes) -> bulk(bytes)
   | #null -> line("$-1")
   | #array(items) ->
-    list.fold(
-      items
-      line("*{list.length(items)}")
-      { written, item -> Array[...written, ...encodeReply(item)] }
-    )
+    items \fold(line("*{list.length(items)}")) { written, item ->
+      Array[...written, ...encodeReply(item)]
+    }
 }
 
 --| The byte at `i` of `bytes`, or -1 past its end.

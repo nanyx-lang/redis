@@ -1,9 +1,9 @@
 #notFound
-#ok
+ok
 #some(héllo)
-#ok
+ok
 #some(true)
-#ok
+ok
 #notFound
 #some(1)
 #some(2)
@@ -12,8 +12,8 @@
 #some(3)
 #some(a)
 #some([b, c])
-#ok
-#ok
+ok
+ok
 #some(Ada)
 #notFound
 #some([(name, Ada), (lang, Nanyx)])

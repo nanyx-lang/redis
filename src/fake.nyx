@@ -15,7 +15,7 @@ export module fake
 import (
   nanyx/collections
   nanyx/math as (max, min)
-  nanyx/tcp as (Connection, Tcp)
+  nanyx/tcp as tcp & (Tcp)
   resp as resp & (Reply)
 )
 
@@ -98,7 +98,7 @@ def setField
   = { kept, key, field, value ->
     match Map.get(kept, key)
       | #some(#fields(fields)) ->
-        def others = list.filter(fields, { (name, _) -> name != field })
+        def others = fields \filter { (name, _) -> name != field }
         def added = if list.length(others) == list.length(fields) then 1 else 0
         (#integer(added), Map.insert(kept, key, #fields(others ++ [(field, value)])))
       | #some(_) -> (wrongType, kept)
@@ -117,13 +117,9 @@ def addMembers
 
     match before
       | #some(members) ->
-        def after = list.fold(
-          values
-          members
-          { all, value ->
-            if list.contains(all, value) then all else all ++ [value]
-          }
-        )
+        def after = values \fold(members) { all, value ->
+          if all \contains(value) then all else all ++ [value]
+        }
 
         (
           #integer(list.length(after) - list.length(members))
@@ -139,7 +135,7 @@ def removeMembers
   = { kept, key, values ->
     match Map.get(kept, key)
       | #some(#members(members)) ->
-        def left = list.filter(members, { member -> not list.contains(values, member) })
+        def left = members \filter { member -> not (values \contains(member)) }
 
         def after = if list.isEmpty(left)
           then Map.remove(kept, key)
@@ -166,7 +162,7 @@ def answer
       | ("SET", [key, value, ...]) -> (#simple("OK"), Map.insert(kept, textOf(key), #bytes(value)))
       | ("DEL", keys) ->
         def names = list.map(keys, textOf)
-        def present = list.filter(names, { key -> Map.containsKey(kept, key) })
+        def present = names \filter { key -> kept \Map.containsKey(key) }
         (#integer(list.length(present)), list.fold(names, kept, Map.remove))
       | ("EXISTS", [key]) -> (#integer(if Map.containsKey(kept, textOf(key)) then 1 else 0), kept)
       | ("INCR", [key]) -> increment(kept, textOf(key))
@@ -200,7 +196,7 @@ def answer
       | ("HGET", [key, field]) ->
         match Map.get(kept, textOf(key))
           | #some(#fields(fields)) ->
-            match list.find(fields, { (name, _) -> name == field })
+            match fields \find { (name, _) -> name == field }
               | #some(_, value) -> (#bulk(value), kept)
               | #notFound -> (#null, kept)
           | #some(_) -> (wrongType, kept)
@@ -208,17 +204,14 @@ def answer
       | ("HGETALL", [key]) ->
         match Map.get(kept, textOf(key))
           | #some(#fields(fields)) ->
-            (#array(list.flatMap(fields, { (name, value) -> [#bulk(name), #bulk(value)] })), kept)
+            (#array(fields \flatMap { (name, value) -> [#bulk(name), #bulk(value)] }), kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#array([]), kept)
       | ("SADD", [key, value, ...values]) -> addMembers(kept, textOf(key), [value, ...values])
       | ("SREM", [key, value, ...values]) -> removeMembers(kept, textOf(key), [value, ...values])
       | ("SMEMBERS", [key]) ->
         match Map.get(kept, textOf(key))
-          | #some(#members(members)) -> (
-            #array(list.map(members, { member -> #bulk(member) }))
-            kept
-          )
+          | #some(#members(members)) -> (#array(members \map { member -> #bulk(member) }), kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#array([]), kept)
       | _ -> (#error("ERR unknown command '{name}'"), kept)
@@ -261,41 +254,17 @@ def answerAll
 export def serve: [c] ([c, Tcp] () -> a) -> a = { body ->
   memory {
     mut kept: Map(string, Value) = Map.fromList([])
-    -- Each open connection's bytes written but not yet a whole command, and its replies not yet read.
-    mut incoming: Map(int, Array(UInt8)) = Map.fromList([])
-    mut outgoing: Map(int, Array(UInt8)) = Map.fromList([])
-    mut opened = 0
+    -- The bytes written but not yet a whole command.
+    mut incoming: Array(UInt8) = Array[]
 
-    use Tcp(
-      openConnection = { _, _ ->
-        opened := opened + 1
-        incoming := Map.insert(incoming, opened, Array[])
-        outgoing := Map.insert(outgoing, opened, Array[])
-        #some(Connection(id = opened))
+    tcp.fake(
+      { bytes ->
+        def (written, after, rest) = answerAll(kept, Array[...incoming, ...bytes], Array[])
+        kept := after
+        incoming := rest
+        written
       }
-      writeBytes = { connection, bytes ->
-        match (Map.get(incoming, connection.id), Map.get(outgoing, connection.id))
-          | (#some(partial), #some(replies)) ->
-            def (written, after, rest) = answerAll(kept, Array[...partial, ...bytes], Array[])
-            kept := after
-            incoming := Map.insert(incoming, connection.id, rest)
-            outgoing := Map.insert(outgoing, connection.id, Array[...replies, ...written])
-            #ok
-          | _ -> #other("the connection is closed")
-      }
-      readBytes = { connection, max ->
-        match Map.get(outgoing, connection.id)
-          | #some(replies) ->
-            outgoing := Map.insert(outgoing, connection.id, array.skip(replies, max))
-            #some(array.take(replies, max))
-          | #notFound -> #other("the connection is closed")
-      }
-      closeConnection = { connection ->
-        incoming := Map.remove(incoming, connection.id)
-        outgoing := Map.remove(outgoing, connection.id)
-      }
+      body
     )
-
-    body()
   }
 }
