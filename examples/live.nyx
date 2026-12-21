@@ -15,7 +15,7 @@ import (
 
 --| `count` bytes, each its index's low eight bits: every byte value, NUL, CR and LF among them.
 def everyByte: int -> Array(UInt8) = { count ->
-  array.init(count, { i -> UInt8.fromInt(i % 256) })
+  array.init(count) { i -> UInt8.fromInt(i % 256) }
 }
 
 def checks: [Async, Console, Tcp] () -> () = { _ ->

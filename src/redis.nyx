@@ -43,6 +43,15 @@ def fromTcp: tcp.TcpError -> RedisError = {
   | #other(message) -> #connectionFailed(message)
 }
 
+--| What `next` gives once a write has sent its bytes, or why the write failed.
+def sent: [c] (r | tcp.TcpError), ([c] () -> a | RedisError) -> a | RedisError = { written, next ->
+  match written
+    | #connectionFailed(message) -> #connectionFailed(message)
+    | #cancelled -> #cancelled
+    | #other(message) -> #connectionFailed(message)
+    | _ -> next()
+}
+
 --| Opens a connection to the Redis server on `port` of `host`, such as `connect("localhost", 6379)`.
 export def connect: [Async, Tcp] string, int -> #some(Client) | RedisError = { host, port ->
   match tcp.connect(host, port)
@@ -72,9 +81,7 @@ def replyFrom: [Async, Tcp] Client, Array(UInt8) -> #some(Reply) | RedisError = 
 export def commandBytes
   : [Async, Tcp] Client, list(Array(UInt8)) -> #some(Reply) | RedisError
   = { client, arguments ->
-    match tcp.write(client.connection, resp.encodeBytes(arguments))
-      | #ok -> replyFrom(client, Array[])
-      | e -> fromTcp(e)
+    tcp.write(client.connection, resp.encodeBytes(arguments)) \sent { replyFrom(client, Array[]) }
   }
 
 --| The replies to `count` commands, read from `kept`, the bytes read so far, after `done`, those
@@ -108,15 +115,13 @@ def repliesFrom
 export def pipeline
   : [Async, Tcp] Client, list(list(string)) -> #some(list(Reply)) | RedisError
   = { client, commands ->
-    def written = list.fold(
-      commands
-      Array[]
-      { bytes, arguments -> Array[...bytes, ...resp.encode(arguments)] }
-    )
+    def written = commands \fold(Array[]) { bytes, arguments ->
+      Array[...bytes, ...resp.encode(arguments)]
+    }
 
-    match tcp.write(client.connection, written)
-      | #ok -> repliesFrom(client, Array[], list.length(commands), [])
-      | e -> fromTcp(e)
+    tcp.write(client.connection, written) \sent {
+      repliesFrom(client, Array[], list.length(commands), [])
+    }
   }
 
 --| Sends the command `arguments`, the command's name first, such as `["PING"]`, and gives Redis's
@@ -144,10 +149,10 @@ def integer: [Async, Tcp] Client, list(string) -> #some(int) | RedisError = { cl
     | e -> e
 }
 
---| `#ok` once `arguments` is answered `OK`.
-def okReply: [Async, Tcp] Client, list(string) -> #ok | RedisError = { client, arguments ->
+--| `ok` once `arguments` is answered `OK`.
+def okReply: [Async, Tcp] Client, list(string) -> ok | RedisError = { client, arguments ->
   match command(client, arguments)
-    | #some(#simple("OK")) -> #ok
+    | #some(#simple("OK")) -> ok
     | #some(other) -> #malformed("{list.head(arguments)} gave {other}, not OK")
     | e -> e
 }
@@ -206,24 +211,24 @@ export def getBytes
 
 --| Keeps `bytes` under `key`, as they are, in place of what was kept there.
 export def setBytes
-  : [Async, Tcp] Client, string, Array(UInt8) -> #ok | RedisError
+  : [Async, Tcp] Client, string, Array(UInt8) -> ok | RedisError
   = { client, key, bytes ->
     match commandBytes(client, [string.toUtf8("SET"), string.toUtf8(key), bytes])
-      | #some(#simple("OK")) -> #ok
+      | #some(#simple("OK")) -> ok
       | #some(#error(message)) -> #redisError(message)
       | #some(other) -> #malformed("SET gave {other}, not OK")
       | e -> e
   }
 
 --| Keeps `value` under `key`, in place of what was kept there.
-export def set: [Async, Tcp] Client, string, string -> #ok | RedisError = { client, key, value ->
+export def set: [Async, Tcp] Client, string, string -> ok | RedisError = { client, key, value ->
   okReply(client, ["SET", key, value])
 }
 
 --| Keeps `value` under `key` for `time`, after which Redis removes it: `setFor(client, "session",
   token, 30min)`. The time is counted in whole milliseconds.
 export def setFor
-  : [Async, Tcp] Client, string, string, Time(int) -> #ok | RedisError
+  : [Async, Tcp] Client, string, string, Time(int) -> ok | RedisError
   = { client, key, value, time ->
     okReply(client, ["SET", key, value, "PX", "{time // 1ms}"])
   }
@@ -248,10 +253,10 @@ export def incr: [Async, Tcp] Client, string -> #some(int) | RedisError = { clie
 --| Has Redis remove `key` after `time`, counted in whole milliseconds; `#notFound` when nothing is
   kept under it.
 export def expire
-  : [Async, Tcp] Client, string, Time(int) -> #ok | #notFound | RedisError
+  : [Async, Tcp] Client, string, Time(int) -> ok | #notFound | RedisError
   = { client, key, time ->
     match integer(client, ["PEXPIRE", key, "{time // 1ms}"])
-      | #some(1) -> #ok
+      | #some(1) -> ok
       | #some(_) -> #notFound
       | e -> e
   }
@@ -280,10 +285,10 @@ export def range
 
 --| Keeps `value` under `field` of the hash under `key`.
 export def hset
-  : [Async, Tcp] Client, string, string, string -> #ok | RedisError
+  : [Async, Tcp] Client, string, string, string -> ok | RedisError
   = { client, key, field, value ->
     match integer(client, ["HSET", key, field, value])
-      | #some(_) -> #ok
+      | #some(_) -> ok
       | e -> e
   }
 
