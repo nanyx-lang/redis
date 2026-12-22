@@ -1,0 +1,43 @@
+--| RESP: commands and replies written, and replies read however their bytes are cut.
+module respTests
+
+import (
+  nanyx/collections
+  nanyx.redis/resp as resp
+)
+
+--| `bytes` as text, each line's end written `|`.
+def shown: Array(UInt8) -> string = { bytes ->
+  (string.fromUtf8(bytes) ?? "not UTF-8") \string.replace(pattern = "\r\n", replacement = "|")
+}
+
+@test
+def `a bulk string is counted in bytes` = {
+  assert(shown(resp.encode(["SET", "greeting", "héllo"])) == "*3|$3|SET|$8|greeting|$6|héllo|")
+}
+
+@test
+def `a reply is written as Redis writes it` = {
+  def reply = #array([#simple("OK"), #integer(-3), #null, #bulk(string.toUtf8("é"))])
+  assert(shown(resp.encodeReply(reply)) == "*4|+OK|:-3|$-1|$2|é|")
+}
+
+def whole = string.toUtf8("*3\r\n$3\r\nfoo\r\n:42\r\n*2\r\n+OK\r\n$-1\r\nextra")
+
+@test
+def `a reply is read from the front, with how many bytes it took` = {
+  def expected = #array([#bulk(string.toUtf8("foo")), #integer(42), #array([#simple("OK"), #null])])
+  assert(resp.parse(whole) == #reply(expected, 32))
+}
+
+@test
+def `a reply cut anywhere is incomplete` = {
+  for 0..31 | cut -> assert(resp.parse(array.take(whole, cut)) == #incomplete)
+}
+
+@test
+def `what isn't RESP is malformed` = {
+  assert(resp.parse(string.toUtf8("?what\r\n")) == #malformed("a reply can't start with byte 63"))
+
+  assert(resp.parse(string.toUtf8("$x\r\n")) == #malformed("'x' isn't a length"))
+}

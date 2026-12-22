@@ -1,0 +1,51 @@
+::install nanyx.redis ./nanyx.redis
+
+import nanyx.redis/redis as redis & (RedisError, Reply)
+
+--| The number Redis gave the connection lent next.
+def connection: [Async, Tcp] () -> #some(#some(Reply) | RedisError) | RedisError = {
+  redis.connect("127.0.0.1", 6379) { redis.command(["CLIENT", "ID"]) }
+}
+
+def first = connection()
+println(first is #some(#some(#integer(_))))
+println(connection() == first)
+
+-- A transaction left open is dropped, and the database chosen is the first again.
+ignore(
+  redis.connect("127.0.0.1", 6379) {
+    println(redis.command(["SELECT", "1"]))
+    println(redis.set("nyx:left", "in database 1"))
+    println(redis.command(["MULTI"]))
+    println(redis.command(["SET", "nyx:left", "in a transaction"]))
+  }
+)
+
+ignore(
+  redis.connect("127.0.0.1", 6379) {
+    println(redis.get("nyx:left"))
+    ignore(redis.command(["SELECT", "1"]))
+    println(redis.get("nyx:left"))
+    ignore(redis.delete(["nyx:left"]))
+  }
+)
+
+println(connection() == first)
+
+-- Nor does a subscription left open reach the next.
+ignore(redis.connect("127.0.0.1", 6379) { redis.command(["SUBSCRIBE", "nyx:news"]) })
+println(connection() == first)
+
+-- One the server has ended isn't lent again.
+match first, redis.open("127.0.0.1", 6379)
+  | #some(#some(#integer(id))), #some(client) ->
+    redis.using(client) { println(redis.command(["CLIENT", "KILL", "ID", "{id}"])) }
+    redis.close(client)
+  | _ -> println("no connection")
+
+sleep(100ms)
+println(connection() is #some(#some(#integer(_))))
+println(connection() == first)
+
+-- Nothing listens on port 1.
+println(redis.connect("127.0.0.1", 1) { 1 } is #connectionFailed(_))

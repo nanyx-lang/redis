@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Runs each test script in this directory with `nanyx run` and compares what it prints with its `.expected` file.
-# Give the compiler to use as NANYX (default: `nanyx` on the PATH).
+# Runs each test script in a directory, `tests/live` or the one given, with `nanyx run`, and compares what it prints
+# with its `.expected` file. Give the compiler to use as NANYX (default: `nanyx` on the PATH).
+#
+# The package's other tests, in this directory, are `@test`s that `nanyx test .` runs against the fake Redis. The
+# scripts in `tests/live` need a real one, which the test host can't reach: a Redis server on 127.0.0.1:6379 whose
+# data may be flushed, as CI starts one: `docker run --rm -p 6379:6379 redis:8`.
 #
 # A script in the package's own directory would be one of its files, so the tests run from a temporary directory
 # that holds a copy of the package, `nanyx.redis`, beside them: each names it with `::install nanyx.redis ./nanyx.redis`.
@@ -10,11 +14,12 @@
 # output, as many as its `.expected` file has, are compared.
 set -u
 nanyx="${NANYX:-nanyx}"
-tests="$(cd "$(dirname "$0")" && pwd)"
+package="$(cd "$(dirname "$0")/.." && pwd)"
+tests="$(cd "${1:-$package/tests/live}" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/nanyx.redis"
-cp -r "$tests/../nanyx.redis.nyxp" "$tests/../src" "$work/nanyx.redis/"
+cp -r "$package/nanyx.redis.nyxp" "$package/src" "$work/nanyx.redis/"
 cp "$tests"/*.nyx "$work/"
 cd "$work"
 failed=0

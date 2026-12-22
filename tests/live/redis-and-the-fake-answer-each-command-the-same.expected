@@ -1,0 +1,65 @@
+ping: #some(#simple(PONG))
+missing: #notFound
+set: ok
+get: #some(héllo, wörld ☕)
+incr: #some(1) #some(2)
+incr a string: #redisError(ERR value is not an integer or out of range)
+delete: #some(1)
+exists: #some(false) #some(true)
+expire: ok #notFound
+setFor: ok
+push: #some(3)
+wrong type: #redisError(WRONGTYPE Operation against a key holding the wrong kind of value)
+pop: #some(a)
+range: #some([b, c]) #some([c])
+hset: ok
+hset again: ok
+hget: #some(Grace) #notFound
+hgetAll: #some([(name, Grace)])
+sadd: #some(2) #some(1)
+srem: #some(1) #some(0)
+smembers: [1, 3]
+set wrong type: #redisError(WRONGTYPE Operation against a key holding the wrong kind of value)
+unknown: true
+set bytes: ok
+bytes back: 1000 true
+not text: #malformed(a value isn't UTF-8)
+set long: ok
+long back: 300000 true
+push many: #some(1000)
+range many: 1000 true
+pipeline: #some([#simple(OK), #integer(2), #bulk([50]), #null, #error(WRONGTYPE Operation against a key holding the wrong kind of value)])
+after the pipeline: #some(2)
+the fake
+ping: #some(#simple(PONG))
+missing: #notFound
+set: ok
+get: #some(héllo, wörld ☕)
+incr: #some(1) #some(2)
+incr a string: #redisError(ERR value is not an integer or out of range)
+delete: #some(1)
+exists: #some(false) #some(true)
+expire: ok #notFound
+setFor: ok
+push: #some(3)
+wrong type: #redisError(WRONGTYPE Operation against a key holding the wrong kind of value)
+pop: #some(a)
+range: #some([b, c]) #some([c])
+hset: ok
+hset again: ok
+hget: #some(Grace) #notFound
+hgetAll: #some([(name, Grace)])
+sadd: #some(2) #some(1)
+srem: #some(1) #some(0)
+smembers: [1, 3]
+set wrong type: #redisError(WRONGTYPE Operation against a key holding the wrong kind of value)
+unknown: true
+set bytes: ok
+bytes back: 1000 true
+not text: #malformed(a value isn't UTF-8)
+set long: ok
+long back: 300000 true
+push many: #some(1000)
+range many: 1000 true
+pipeline: #some([#simple(OK), #integer(2), #bulk([50]), #null, #error(WRONGTYPE Operation against a key holding the wrong kind of value)])
+after the pipeline: #some(2)

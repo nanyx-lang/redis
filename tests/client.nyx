@@ -1,0 +1,205 @@
+--| The client against the fake Redis: each command, the errors Redis sends, and connections lent.
+module clientTests
+
+import (
+  nanyx/collections
+  nanyx/tcp as tcp & (Tcp)
+  nanyx.redis/fake as fake
+  nanyx.redis/redis as redis & (Redis, RedisError)
+)
+
+--| Runs `body` with a fake Redis, which starts empty.
+def withFake: [Async] ([Async, Redis] () -> ()) -> () = { body ->
+  fake.serve {
+    assert(redis.connect("localhost", 6379) { body() } == ok)
+  }
+}
+
+def wrongType: string = "WRONGTYPE Operation against a key holding the wrong kind of value"
+
+@test
+def `strings are set, read, given an expiry and removed` = {
+  withFake {
+    assert(redis.get("greeting") == #notFound)
+    assert(redis.set("greeting", "héllo") == ok)
+    assert(redis.get("greeting") == #some("héllo"))
+    assert(redis.setFor("session", "token", 30min) == ok)
+    assert(redis.exists("session") == #some(true))
+    assert(redis.expire("session", 5s) == ok)
+    assert(redis.expire("nothing", 5s) == #notFound)
+    assert(redis.delete(["session", "nothing"]) == #some(1))
+    assert(redis.exists("session") == #some(false))
+  }
+}
+
+@test
+def `a counter, a list and a hash` = {
+  withFake {
+    assert(redis.incr("visits") == #some(1))
+    assert(redis.incr("visits") == #some(2))
+    assert(redis.push("queue", ["a", "b", "c"]) == #some(3))
+    assert(redis.pop("queue") == #some("a"))
+    assert(redis.range("queue", 0, -1) == #some(["b", "c"]))
+    assert(redis.hset("user", "name", "Ada") == ok)
+    assert(redis.hset("user", "lang", "Nanyx") == ok)
+    assert(redis.hget("user", "name") == #some("Ada"))
+    assert(redis.hget("user", "missing") == #notFound)
+    assert(redis.hgetAll("user") == #some([("name", "Ada"), ("lang", "Nanyx")]))
+    assert(redis.command(["PING"]) == #some(#simple("PONG")))
+  }
+}
+
+@test
+def `a set counts only the members that change it` = {
+  withFake {
+    assert(redis.smembers("ids") == #some([]))
+    assert(redis.sadd("ids", ["1", "2", "3"]) == #some(3))
+    assert(redis.sadd("ids", ["2", "4"]) == #some(1))
+    assert(redis.smembers("ids") == #some(["1", "2", "3", "4"]))
+    assert(redis.srem("ids", ["2", "9"]) == #some(1))
+    assert(redis.smembers("ids") == #some(["1", "3", "4"]))
+    assert(redis.srem("nothing", ["1"]) == #some(0))
+    assert(redis.srem("ids", ["1", "3", "4"]) == #some(3))
+    assert(redis.exists("ids") == #some(false))
+    assert(redis.set("greeting", "hello") == ok)
+    assert(redis.sadd("greeting", ["a"]) == #redisError(wrongType))
+    assert(redis.smembers("greeting") == #redisError(wrongType))
+  }
+}
+
+@test
+def `a pipeline's replies come back in order, an error among them` = {
+  withFake {
+    def replies = redis.pipeline(
+      [["SET", "a", "1"], ["INCR", "a"], ["GET", "a"], ["LPOP", "a"], ["GET", "b"]]
+    )
+
+    assert(
+      replies ==
+        #some([#simple("OK"), #integer(2), #bulk(string.toUtf8("2")), #error(wrongType), #null])
+    )
+
+    assert(redis.pipeline([]) == #some([]))
+  }
+}
+
+@test
+def `a value of any bytes comes back as it was` = {
+  withFake {
+    def bytes = array.init(300) { i -> UInt8.fromInt(i % 256) }
+    assert(redis.setBytes("bytes", bytes) == ok)
+    assert(redis.getBytes("bytes") == #some(bytes))
+    assert(redis.get("bytes") == #malformed("a value isn't UTF-8"))
+    assert(redis.getBytes("missing") == #notFound)
+  }
+}
+
+@test
+def `an error Redis sends back is redisError, and the connection goes on` = {
+  withFake {
+    assert(redis.set("name", "Ada") == ok)
+
+    assert(redis.incr("name") == #redisError("ERR value is not an integer or out of range"))
+    assert(redis.push("name", ["x"]) == #redisError(wrongType))
+    assert(redis.command(["NOSUCHTHING"]) == #redisError("ERR unknown command 'NOSUCHTHING'"))
+    assert(redis.get("name") == #some("Ada"))
+  }
+}
+
+@test
+def `a client that is opened is used until it is closed` = {
+  fake.serve {
+    match redis.open("localhost", 6379)
+      | #some(client) ->
+        redis.using(client) { assert(redis.set("name", "Ada") == ok) }
+        redis.using(client) { assert(redis.get("name") == #some("Ada")) }
+        redis.close(client)
+        redis.using(client) { assert(redis.get("name") is #connectionFailed(_)) }
+      | e -> crash("open gave {e}")
+  }
+}
+
+--| How many connections calling `body` twice opens, each time with a server that answers each write
+  with what `reply` gives for its text.
+def openedByTwo: [Async] (string -> string), ([Async, Tcp] () -> ()) -> int = { reply, body ->
+  memory {
+    mut opened = 0
+
+    tcp.fake({ bytes -> (string.fromUtf8(bytes) ?? "") \reply \string.toUtf8 }) {
+      use Tcp(
+        openConnection = { host, port -> openConnection(host, port) }
+        writeBytes = { connection, bytes -> writeBytes(connection, bytes) }
+        readBytes = { connection, max -> readBytes(connection, max) }
+        secureConnection = { connection, name, trust -> secureConnection(connection, name, trust) }
+        closeConnection = { connection -> closeConnection(connection) }
+        borrowConnection = { key, host, port ->
+          def lent = borrowConnection(key, host, port)
+          if lent is #some(_, #none) then opened := opened + 1
+          lent
+        }
+        returnConnection = { connection, kept -> returnConnection(connection, kept) }
+      )
+
+      body()
+      body()
+    }
+
+    opened
+  }
+}
+
+--| Counts a visit on a borrowed connection.
+def visit: [Async, Tcp] () -> #some(#some(int) | RedisError) | RedisError = {
+  redis.connect("localhost", 6379) { redis.incr("visits") }
+}
+
+def isReset: string -> bool = { sent ->
+  sent \string.contains("RESET")
+}
+
+@test
+def `a connection given back is lent to the next` = {
+  def reply = { sent -> if isReset(sent) then "+RESET\r\n" else ":7\r\n" }
+  assert(openedByTwo(reply) { assert(visit() == #some(#some(7))) } == 1)
+}
+
+@test
+def `a connection of a server with no RESET is closed, and another opened` = {
+  def reply = { sent -> if isReset(sent) then "-ERR unknown command 'RESET'\r\n" else ":7\r\n" }
+  assert(openedByTwo(reply) { assert(visit() == #some(#some(7))) } == 2)
+}
+
+@test
+def `a connection with an answer left unread isn't lent` = {
+  def reply = { sent -> if isReset(sent) then "+RESET\r\n+late\r\n" else ":7\r\n" }
+  assert(openedByTwo(reply) { assert(visit() == #some(#some(7))) } == 2)
+}
+
+@test
+def `a connection whose answer isn't RESP is closed` = {
+  def connections = openedByTwo({ _ -> "?what\r\n" }) {
+    def given = redis.connect("localhost", 6379) { [redis.incr("visits"), redis.incr("visits")] }
+    assert(given is #some([#malformed(_), #connectionFailed(_)]))
+  }
+
+  assert(connections == 2)
+}
+
+--| Greets who is signed in, as an app's own function would.
+def greeting: [Async, Redis] string -> string = { session ->
+  match redis.get(session)
+    | #some(name) -> "Hello, {name}"
+    | _ -> "Hello"
+}
+
+@test
+def `a test provides a Redis of its own, with no server` = {
+  use Redis(
+    sendCommands = { commands ->
+      assert(commands == [["GET", "s1"] \map(string.toUtf8)])
+      #some([#bulk(string.toUtf8("Ada"))])
+    }
+  )
+
+  assert(greeting("s1") == "Hello, Ada")
+}
