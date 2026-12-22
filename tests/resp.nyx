@@ -25,19 +25,28 @@ def `a reply is written as Redis writes it` = {
 def whole = string.toUtf8("*3\r\n$3\r\nfoo\r\n:42\r\n*2\r\n+OK\r\n$-1\r\nextra")
 
 @test
-def `a reply is read from the front, with how many bytes it took` = {
+def `a reply is read from where it starts, with where the next one does` = {
   def expected = #array([#bulk(string.toUtf8("foo")), #integer(42), #array([#simple("OK"), #null])])
-  assert(resp.parse(whole) == #reply(expected, 32))
+  assert(resp.parse(whole, 0) == #some(expected, 32))
+  assert(resp.parse(whole, 18) == #some(#array([#simple("OK"), #null]), 32))
 }
 
 @test
 def `a reply cut anywhere is incomplete` = {
-  for 0..31 | cut -> assert(resp.parse(array.take(whole, cut)) == #incomplete)
+  for 0..31 | cut -> assert(resp.parse(array.take(whole, cut), 0) is #incomplete(_))
 }
 
 @test
 def `what isn't RESP is malformed` = {
-  assert(resp.parse(string.toUtf8("?what\r\n")) == #malformed("a reply can't start with byte 63"))
+  assert(
+    resp.parse(string.toUtf8("?what\r\n"), 0) == #malformed("a reply can't start with byte 63")
+  )
 
-  assert(resp.parse(string.toUtf8("$x\r\n")) == #malformed("'x' isn't a length"))
+  assert(resp.parse(string.toUtf8("$x\r\n"), 0) == #malformed("'x' isn't a length"))
+}
+
+@test
+def `part of a string says how many bytes the whole takes` = {
+  def cut = string.toUtf8("+OK\r\n$100\r\nabc")
+  assert(resp.parse(cut, 5) == #incomplete(108))
 }

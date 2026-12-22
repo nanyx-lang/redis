@@ -20,7 +20,7 @@ export resp (Reply)
 import (
   nanyx/async as (Async)
   nanyx/collections
-  nanyx/tcp as tcp & (Connection, Tcp)
+  nanyx/tcp as tcp & (Connection, Reader, Tcp)
   resp as resp & (Reply)
 )
 
@@ -49,9 +49,6 @@ export context Redis = (
   sendCommands: [Async] list(list(Array(UInt8))) -> #some(list(Reply)) | RedisError
 )
 
---| How many bytes are read at a time.
-def chunkSize: int = 16384
-
 --| `error`, a `Tcp` failure, as a [`RedisError`].
 def fromTcp: tcp.TcpError -> RedisError = {
   | #connectionFailed(message) -> #connectionFailed(message)
@@ -74,29 +71,18 @@ export def close: [Tcp] Client -> () = { client ->
   tcp.close(client.connection)
 }
 
---| The replies to `count` commands, read from `kept`, the bytes read so far, after `done`, those
-  read already, last first, with the bytes that came after them: each reply's bytes are taken off
-  the front, and what follows it is kept for the next.
+--| The replies to `count` commands that `reader` reads next, after `done`, those read already, last
+  first, with the reader after them.
 def repliesFrom
-  : [Async, Tcp]
-    Connection, Array(UInt8), int, list(Reply) -> #some(list(Reply), Array(UInt8)) | RedisError
-  = { connection, kept, count, done ->
-    if count == 0 then #some(list.reverse(done), kept) else
-      match resp.parse(kept)
-        | #reply(reply, used) -> repliesFrom(
-          connection
-          array.skip(kept, used)
-          count - 1
-          [reply, ...done]
-        )
+  : [Async, Tcp] Reader, int, list(Reply) -> #some(list(Reply), Reader) | RedisError
+  = { reader, count, done ->
+    if count == 0 then #some(list.reverse(done), reader) else
+      match tcp.readNext(reader, resp.parse)
+        | #some(reply, after) -> repliesFrom(after, count - 1, [reply, ...done])
         | #malformed(why) -> #malformed(why)
-        | #incomplete ->
-          match tcp.read(connection, chunkSize)
-            | #some(more) ->
-              if array.isEmpty(more)
-                then #closed
-                else repliesFrom(connection, Array[...kept, ...more], count, done)
-            | e -> fromTcp(e)
+        | #closed -> #closed
+        | #connectionFailed(why) | #other(why) -> #connectionFailed(why)
+        | #cancelled -> #cancelled
   }
 
 --| Sends `commands` on `client`'s connection and gives their replies. When they don't all come, the
@@ -104,13 +90,9 @@ def repliesFrom
 def send
   : [Async, Tcp] Client, list(list(Array(UInt8))) -> #some(list(Reply)) | RedisError
   = { client, commands ->
-    def written = commands \fold(Array[]) { bytes, arguments ->
-      Array[...bytes, ...resp.encodeBytes(arguments)]
-    }
-
-    match tcp.write(client.connection, written)
+    match tcp.write(client.connection, commands \map(resp.encodeBytes) \array.concat)
       | ok ->
-        match repliesFrom(client.connection, Array[], list.length(commands), [])
+        match repliesFrom(tcp.reader(client.connection), list.length(commands), [])
           | #some(replies, _) -> #some(replies)
           | e ->
             tcp.close(client.connection)
@@ -128,8 +110,8 @@ def reset: Array(UInt8) = resp.encode(["RESET"])
   the answer unread, so that is what comes, and nothing after it. A server older than Redis 6.2
   has no `RESET`, so its connections never are.
 def isReset: [Async, Tcp] Connection -> bool = { connection ->
-  match repliesFrom(connection, Array[], 1, [])
-    | #some([#simple("RESET")], rest) -> array.isEmpty(rest)
+  match repliesFrom(tcp.reader(connection), 1, [])
+    | #some([#simple("RESET")], reader) -> array.isEmpty(tcp.unread(reader))
     | _ -> false
 }
 
