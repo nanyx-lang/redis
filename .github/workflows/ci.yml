@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    name: Build and test with compiler 0.88.0
+    name: Build and test with compiler 0.89.0
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +21,7 @@ jobs:
       - name: Download the compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          NANYX_VERSION: 0.88.0
+          NANYX_VERSION: 0.89.0
         run: |
           mkdir -p "$RUNNER_TEMP/nanyx"
           gh release download "compiler/$NANYX_VERSION" --repo nanyx-lang/nanyx \
@@ -35,9 +35,23 @@ jobs:
           nanyx check .
 
       - name: Check the formatting
-        run: nanyx format --check src tests
+        run: nanyx format --check src tests tests/live
 
-      - name: Run the tests
+      - name: Run the tests against the fake Redis
+        run: nanyx test .
+
+      # The live tests run against a real Redis, the version the README says the package is tested with.
+      - name: Start Redis
+        run: |
+          docker run -d --name redis -p 6379:6379 redis:8
+          for i in $(seq 1 30); do
+            if docker exec redis redis-cli ping; then exit 0; fi
+            sleep 1
+          done
+          docker logs redis
+          exit 1
+
+      - name: Run the tests against Redis
         run: tests/run.sh
 
       - name: Pack the package
@@ -59,7 +73,7 @@ jobs:
       - name: Download the compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          NANYX_VERSION: 0.88.0
+          NANYX_VERSION: 0.89.0
         run: |
           mkdir -p "$RUNNER_TEMP/nanyx"
           gh release download "compiler/$NANYX_VERSION" --repo nanyx-lang/nanyx \

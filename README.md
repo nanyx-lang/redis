@@ -3,7 +3,7 @@
 A [Redis](https://redis.io) client for [Nanyx](https://github.com/nanyx-lang/nanyx), written in Nanyx over the `Tcp`
 context a host provides: it runs under any host that provides `Tcp`, such as the console host and the HTTP host under
 `nanyx run`. It speaks RESP, Redis's protocol, on bytes, counting each value's length in bytes, and makes a value a
-string only when asked.
+string only when asked. It is tested with Redis 8.
 
 ## Install
 
@@ -13,46 +13,59 @@ In a package:
 nanyx install nanyx.redis
 ```
 
-That adds `(package = "nanyx.redis", version = "0.1")` to the manifest's `dependencies`, locks the version in
+That adds `(package = "nanyx.redis", version = "0.5")` to the manifest's `dependencies`, locks the version in
 `nanyx.lock` and downloads it. A script names it in an `::install` line instead:
 
 ```nanyx
-::install nanyx.redis 0.4.1
+::install nanyx.redis 0.5.0
 ```
 
 ## Use
 
-A request handler under the HTTP host that counts its visits in Redis:
+Code that uses Redis requires the `Redis` context, and `connect` provides it. A request handler under the HTTP host that
+counts its visits:
 
 ```nanyx
+::install nanyx.redis 0.5.0
+::host nanyx.http.host
+
 module main
 
-import nanyx.redis/redis as redis
+import nanyx.redis/redis as redis & (Redis, RedisError)
+
+def countVisit: [Async, Redis] () -> #some(int) | RedisError = {
+  redis.incr("visits")
+}
 
 @entry
 def main: [Async, Tcp] Request -> Response = { _ ->
-  match redis.connect("localhost", 6379)
-    | #some(client) ->
-      def visits = redis.incr(client, "visits")
-      redis.close(client)
-
-      match visits
-        | #some(n) -> Response.text(200, "Visit number {n}")
-        | #redisError(message) -> Response.text(500, message)
-        | _ -> Response.text(503, "Redis isn't answering")
-    | _ -> Response.text(503, "Redis isn't running")
+  match redis.connect("localhost", 6379) { countVisit() }
+    | #some(#some(n)) -> Response.text(200, "Visit number {n}")
+    | #some(#redisError(message)) -> Response.text(500, message)
+    | _ -> Response.text(503, "Redis isn't answering")
 }
 ```
 
-`redis.connect(host, port)` opens a connection. `get`, `set`, `setFor` (with an expiry), `delete`, `exists`, `incr` and
-`expire`, the list functions `push`, `pop` and `range`, the hash functions `hset`, `hget` and `hgetAll`, and the set
-functions `sadd`, `srem` and `smembers` send a command and read its reply. `getBytes` and `setBytes` keep values that aren't text, as they are; `get` gives
-`#malformed` for one. `pipeline(client, commands)` sends several commands at once and gives their replies in order.
-`command(client, ["PING"])` sends any other and gives the reply as it is, and `commandBytes` sends bytes. Each gives its
-answer, or why there is none as a `RedisError`: `#connectionFailed` when the connection couldn't be made or failed,
-`#redisError(message)` when Redis sent an error back, `#malformed` when the reply isn't what the command gives,
-`#closed` when the server closed the connection, and `#cancelled` in a cancelled task. None of them crashes the
-program.
+`get`, `set`, `setFor` (with an expiry), `delete`, `exists`, `incr` and `expire`, the list functions `push`, `pop` and
+`range`, the hash functions `hset`, `hget` and `hgetAll`, and the set functions `sadd`, `srem` and `smembers` send a
+command and read its reply. `getBytes` and `setBytes` keep values that aren't text, as they are; `get` gives `#malformed`
+for one. `pipeline(commands)` sends several commands at once and gives their replies in order. `command(["PING"])` sends
+any other and gives the reply as it is, and `commandBytes` sends bytes.
+
+Each gives its answer, or why there is none as a `RedisError`: `#connectionFailed` when the connection couldn't be made
+or failed, `#redisError(message)` when Redis sent an error back, `#malformed` when the reply isn't what the command
+gives, `#closed` when the server closed the connection, `#timeout` when `connect` waited too long for one, and
+`#cancelled` in a cancelled task. None of them crashes the program.
+
+`redis.connect(host, port) { ... }` runs a function with `Redis`, and gives what it gives as `#some`, or why there is no
+connection. Under the HTTP host the connection is kept from one request to the next. Once the function is done, what it
+left on the connection is undone with `RESET`: an open `MULTI`, watched keys, a subscription, a `SELECT` or an `AUTH`.
+Redis has `RESET` since 6.2; with an older server each call opens a connection. A request that crashes closes its
+connection. The host lends at most 10 connections at once to the same server, and a call that waits too long for one is
+`#timeout`, so do slow work that needs no Redis outside the function.
+
+`redis.open(host, port)` opens a connection for a program that keeps its own: `redis.using(client) { ... }` runs a
+function with `Redis` over it, and `redis.close(client)` closes it.
 
 `nanyx.redis/resp` encodes commands and replies and parses a reply from the bytes read so far, however they are cut.
 
@@ -62,39 +75,43 @@ program.
 answers, so code that uses the client is tested with no Redis running and no network:
 
 ```nanyx
-::install nanyx.redis 0.4.1
+::install nanyx.redis 0.5.0
 
-import nanyx.redis/fake as fake
-import nanyx.redis/redis as redis
+import (
+  nanyx.redis/fake as fake
+  nanyx.redis/redis as redis
+)
 
-def remember: [Async, Console, Tcp] () -> () = { _ ->
-  match redis.connect("localhost", 6379)
-    | #some(client) ->
-      ignore(redis.set(client, "name", "Ada"))
-      println(redis.get(client, "name"))
-    | e -> println("{e}")
+fake.serve {
+  ignore(
+    redis.connect("localhost", 6379) {
+      ignore(redis.set("name", "Ada"))
+      println(redis.get("name"))
+    }
+  )
 }
-
-fake.serve(remember)
 
 -- #some(Ada)
 ```
 
-## Tests
+A test can also provide a `Redis` of its own, which answers as the test needs:
 
-`tests/run.sh` runs each script in `tests` with `nanyx run` and compares what it prints with its `.expected` file. The
-scripts talk to `fake.serve`, so no Redis is needed, and CI runs them.
-
-`examples/live.nyx` runs the same kind of checks against a real Redis on `127.0.0.1:6379`: strings, a missing key,
-counters, lists, hashes, sets, errors Redis sends back, a value of every byte, a 300 KB value, a list of 1,000 items and a
-pipeline. Given `fake`, it runs them against `fake.serve` instead, and the two print the same. It flushes the server's
-database first. With Docker, from a directory holding `live.nyx` and a copy of this package as `nanyx.redis`:
-
-```bash
-docker run --rm -d -p 6379:6379 --name nyx-redis redis
-nanyx run live.nyx
-nanyx run live.nyx fake
-docker stop nyx-redis
+```nanyx
+@test
+def `a visit Redis fails to count is an error` = {
+  use Redis(sendCommands = { _ -> #closed })
+  assert(countVisit() == #closed)
+}
 ```
 
-CI doesn't run it.
+## Tests
+
+`nanyx test .` runs the package's tests, in `tests`, with no server: they check RESP, and the client against the fake.
+The test host has no network, so the tests that need a real Redis are scripts, in `tests/live`: `tests/run.sh` runs each
+with `nanyx run` and compares what it prints with its `.expected` file, as CI does. They flush the server's database:
+
+```bash
+docker run --rm -d -p 6379:6379 --name nyx-redis redis:8
+tests/run.sh
+docker stop nyx-redis
+```

@@ -5,7 +5,7 @@
   It keeps strings, lists, hashes and sets as bytes, so a value need not be text, and answers `PING`,
   `GET`, `SET` (with `PX`, whose expiry it ignores), `DEL`, `EXISTS`, `INCR`, `PEXPIRE`, `RPUSH`,
   `LPOP`, `LRANGE`, `HSET`, `HGET`, `HGETALL`, `SADD`, `SREM`, `SMEMBERS` (in the order the members
-  were added) and `FLUSHDB` as Redis does, with the errors Redis gives
+  were added), `FLUSHDB` and `RESET` as Redis does, with the errors Redis gives
   for a value of the wrong type, a value that isn't an integer and a command it doesn't know. It
   answers every whole command a write holds, in order, so a pipeline is answered as Redis answers
   it, and keeps a command cut short for the write that ends it. What a test keeps is forgotten when
@@ -77,10 +77,10 @@ def increment: Map(string, Value), string -> (Reply, Map(string, Value)) = { kep
 def rangeOf
   : Map(string, Value), string, Array(UInt8), Array(UInt8) -> Reply
   = { kept, key, start, stop ->
-    match (Map.get(kept, key), integerOf(start), integerOf(stop))
-      | (_, #invalidInt, _) -> notInteger
-      | (_, _, #invalidInt) -> notInteger
-      | (#some(#items(items)), #some(from), #some(to)) ->
+    match Map.get(kept, key), integerOf(start), integerOf(stop)
+      | _, #invalidInt, _ -> notInteger
+      | _, _, #invalidInt -> notInteger
+      | #some(#items(items)), #some(from), #some(to) ->
         def length = list.length(items)
         def first = max(fromEnd(from, length), 0)
         def last = min(fromEnd(to, length), length - 1)
@@ -88,8 +88,8 @@ def rangeOf
         #array(
           list.map(list.take(list.skip(items, first), last - first + 1), { item -> #bulk(item) })
         )
-      | (#some(_), _, _) -> wrongType
-      | (#notFound, _, _) -> #array([])
+      | #some(_), _, _ -> wrongType
+      | #notFound, _, _ -> #array([])
   }
 
 --| The reply to `HSET` of `field` to `value` in the hash under `key`, with what is kept after it.
@@ -151,26 +151,24 @@ def removeMembers
 def answer
   : Map(string, Value), string, list(Array(UInt8)) -> (Reply, Map(string, Value))
   = { kept, name, arguments ->
-    match (name, arguments)
-      | ("PING", _) -> (#simple("PONG"), kept)
-      | ("FLUSHDB", _) -> (#simple("OK"), Map.fromList([]))
-      | ("GET", [key]) ->
+    match name, arguments
+      | "PING", _ -> (#simple("PONG"), kept)
+      | "RESET", _ -> (#simple("RESET"), kept)
+      | "FLUSHDB", _ -> (#simple("OK"), Map.fromList([]))
+      | "GET", [key] ->
         match Map.get(kept, textOf(key))
           | #some(#bytes(bytes)) -> (#bulk(bytes), kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#null, kept)
-      | ("SET", [key, value, ...]) -> (#simple("OK"), Map.insert(kept, textOf(key), #bytes(value)))
-      | ("DEL", keys) ->
+      | "SET", [key, value, ...] -> (#simple("OK"), Map.insert(kept, textOf(key), #bytes(value)))
+      | "DEL", keys ->
         def names = list.map(keys, textOf)
         def present = names \filter { key -> kept \Map.containsKey(key) }
         (#integer(list.length(present)), list.fold(names, kept, Map.remove))
-      | ("EXISTS", [key]) -> (#integer(if Map.containsKey(kept, textOf(key)) then 1 else 0), kept)
-      | ("INCR", [key]) -> increment(kept, textOf(key))
-      | ("PEXPIRE", [key, _]) -> (
-        #integer(if Map.containsKey(kept, textOf(key)) then 1 else 0)
-        kept
-      )
-      | ("RPUSH", [key, ...values]) ->
+      | "EXISTS", [key] -> (#integer(if Map.containsKey(kept, textOf(key)) then 1 else 0), kept)
+      | "INCR", [key] -> increment(kept, textOf(key))
+      | "PEXPIRE", [key, _] -> (#integer(if Map.containsKey(kept, textOf(key)) then 1 else 0), kept)
+      | "RPUSH", [key, ...values] ->
         match Map.get(kept, textOf(key))
           | #some(#items(items)) ->
             def all = items ++ values
@@ -180,7 +178,7 @@ def answer
             #integer(list.length(values))
             Map.insert(kept, textOf(key), #items(values))
           )
-      | ("LPOP", [key]) ->
+      | "LPOP", [key] ->
         match Map.get(kept, textOf(key))
           | #some(#items([first, ...rest])) ->
             def after = if list.isEmpty(rest)
@@ -191,9 +189,9 @@ def answer
           | #some(#items([])) -> (#null, kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#null, kept)
-      | ("LRANGE", [key, start, stop]) -> (rangeOf(kept, textOf(key), start, stop), kept)
-      | ("HSET", [key, field, value]) -> setField(kept, textOf(key), field, value)
-      | ("HGET", [key, field]) ->
+      | "LRANGE", [key, start, stop] -> (rangeOf(kept, textOf(key), start, stop), kept)
+      | "HSET", [key, field, value] -> setField(kept, textOf(key), field, value)
+      | "HGET", [key, field] ->
         match Map.get(kept, textOf(key))
           | #some(#fields(fields)) ->
             match fields \find { (name, _) -> name == field }
@@ -201,15 +199,15 @@ def answer
               | #notFound -> (#null, kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#null, kept)
-      | ("HGETALL", [key]) ->
+      | "HGETALL", [key] ->
         match Map.get(kept, textOf(key))
           | #some(#fields(fields)) ->
             (#array(fields \flatMap { (name, value) -> [#bulk(name), #bulk(value)] }), kept)
           | #some(_) -> (wrongType, kept)
           | #notFound -> (#array([]), kept)
-      | ("SADD", [key, value, ...values]) -> addMembers(kept, textOf(key), [value, ...values])
-      | ("SREM", [key, value, ...values]) -> removeMembers(kept, textOf(key), [value, ...values])
-      | ("SMEMBERS", [key]) ->
+      | "SADD", [key, value, ...values] -> addMembers(kept, textOf(key), [value, ...values])
+      | "SREM", [key, value, ...values] -> removeMembers(kept, textOf(key), [value, ...values])
+      | "SMEMBERS", [key] ->
         match Map.get(kept, textOf(key))
           | #some(#members(members)) -> (#array(members \map { member -> #bulk(member) }), kept)
           | #some(_) -> (wrongType, kept)
