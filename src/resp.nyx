@@ -1,8 +1,8 @@
 --| RESP, the protocol Redis speaks: a command written as an array of bulk strings, and a reply read
   from the bytes a connection gives, however they are cut into reads.
 
-  [`encode`] writes a command's bytes, and [`parse`] reads one reply from the front of what has
-  been read, or says it needs more. Bulk strings are counted in bytes, so a value is kept as it
+  [`encode`] writes a command's bytes, and [`parse`] reads one reply from a place in what has been
+  read, or says it needs more. Bulk strings are counted in bytes, so a value is kept as it
   came, `Array(UInt8)`, and made a string only when asked.
 export module resp
 
@@ -19,11 +19,12 @@ export type Reply =
   | #array(list(Reply))
   | #null
 
---| What [`parse`] found at the front of the bytes it was given: a reply and how many bytes it took,
-  more bytes needed before there is a whole one, or bytes that aren't RESP, with why.
+--| What [`parse`] found at a place in the bytes it was given, as `tcp.readNext` asks for it: a reply
+  and where the next one starts, how many bytes the reply is known to need when it isn't whole, or
+  bytes that aren't RESP, with why.
 export type Parsed =
-  | #reply(Reply, int)
-  | #incomplete
+  | #some(Reply, int)
+  | #incomplete(int)
   | #malformed(string)
 
 --| The bytes of `text`, then `\r\n`.
@@ -44,8 +45,7 @@ export def encode: list(string) -> Array(UInt8) = { arguments ->
 
 --| The bytes of the command `arguments`, each already bytes, as [`encode`] writes them.
 export def encodeBytes: list(Array(UInt8)) -> Array(UInt8) = { arguments ->
-  def header = line("*{list.length(arguments)}")
-  list.fold(list.map(arguments, bulk), header, { written, part -> Array[...written, ...part] })
+  array.concat([line("*{list.length(arguments)}"), ...arguments \map(bulk)])
 }
 
 --| The bytes of `reply`, as Redis writes it: what a server, such as a fake one in a test, sends back.
@@ -56,9 +56,7 @@ export def encodeReply: Reply -> Array(UInt8) = {
   | #bulk(bytes) -> bulk(bytes)
   | #null -> line("$-1")
   | #array(items) ->
-    items \fold(line("*{list.length(items)}")) { written, item ->
-      Array[...written, ...encodeReply(item)]
-    }
+    array.concat([line("*{list.length(items)}"), ...items \map(encodeReply)])
 }
 
 --| The byte at `i` of `bytes`, or -1 past its end.
@@ -82,69 +80,65 @@ def textBetween: Array(UInt8), int, int -> #some(string) | #invalidUtf8 = { byte
   string.fromUtf8(bytes \array.slice(from..<to) \Slice.toArray)
 }
 
---| The reply at `at` in `bytes`, and where it ends, or that it isn't all there yet.
-def replyAt
-  : Array(UInt8), int -> #reply(Reply, int) | #incomplete | #malformed(string)
-  = { bytes, at ->
-    match lineEnd(bytes, at + 1)
-      | #notFound -> #incomplete
-      | #some(end) ->
-        def kind = byteAt(bytes, at)
+--| A reply and where it ends, or, when it isn't all there yet, where the bytes known to be needed
+  end, or why there is none.
+type Found = #reply(Reply, int) | #incomplete(int) | #malformed(string)
 
-        match textBetween(bytes, at + 1, end)
-          | #invalidUtf8 -> #malformed("a reply's line isn't UTF-8")
-          | #some(text) ->
-            if kind == 43
-              then #reply(#simple(text), end + 2)
-              else if kind == 45
-                then #reply(#error(text), end + 2)
-                else if kind == 58
-                  then numberReply(text, end + 2, { n, after -> #reply(#integer(n), after) })
-                  else if kind == 36
-                    then numberReply(text, end + 2, { n, after -> bulkAt(bytes, n, after) })
-                    else if kind == 42
-                      then numberReply(text, end + 2, { n, after -> arrayAt(bytes, n, after, []) })
-                      else #malformed("a reply can't start with byte {kind}")
-  }
+--| The reply at `at` in `bytes`.
+def replyAt: Array(UInt8), int -> Found = { bytes, at ->
+  match lineEnd(bytes, at + 1)
+    | #notFound -> #incomplete(array.length(bytes) + 1)
+    | #some(end) ->
+      def kind = byteAt(bytes, at)
+
+      match textBetween(bytes, at + 1, end)
+        | #invalidUtf8 -> #malformed("a reply's line isn't UTF-8")
+        | #some(text) ->
+          if kind == 43
+            then #reply(#simple(text), end + 2)
+            else if kind == 45
+              then #reply(#error(text), end + 2)
+              else if kind == 58
+                then numberReply(text, end + 2, { n, after -> #reply(#integer(n), after) })
+                else if kind == 36
+                  then numberReply(text, end + 2, { n, after -> bulkAt(bytes, n, after) })
+                  else if kind == 42
+                    then numberReply(text, end + 2, { n, after -> arrayAt(bytes, n, after, []) })
+                    else #malformed("a reply can't start with byte {kind}")
+}
 
 --| What `next` makes of the number `text` writes and `after`, or why `text` isn't a number.
-def numberReply
-  : string,
-    int,
-    (int, int -> #reply(Reply, int) | #incomplete | #malformed(string))
-    -> #reply(Reply, int) | #incomplete | #malformed(string)
-  = { text, after, next ->
-    match int.fromString(text)
-      | #some(n) -> next(n, after)
-      | #invalidInt -> #malformed("'{text}' isn't a length")
-  }
+def numberReply: string, int, (int, int -> Found) -> Found = { text, after, next ->
+  match int.fromString(text)
+    | #some(n) -> next(n, after)
+    | #invalidInt -> #malformed("'{text}' isn't a length")
+}
 
 --| The bulk string of `length` bytes at `at`, followed by `\r\n`, or the null one for a length of -1.
-def bulkAt
-  : Array(UInt8), int, int -> #reply(Reply, int) | #incomplete | #malformed(string)
-  = { bytes, length, at ->
-    if length < 0
-      then #reply(#null, at)
-      else if array.length(bytes) < at + length + 2
-        then #incomplete
-        else #reply(#bulk(bytes \array.slice(at..<at + length) \Slice.toArray), at + length + 2)
-  }
+def bulkAt: Array(UInt8), int, int -> Found = { bytes, length, at ->
+  if length < 0
+    then #reply(#null, at)
+    else if array.length(bytes) < at + length + 2
+      then #incomplete(at + length + 2)
+      else #reply(#bulk(bytes \array.slice(at..<at + length) \Slice.toArray), at + length + 2)
+}
 
 --| The array of `count` replies from `at`, after `items`, the ones read, last first; or the null array
   for a count of -1.
-def arrayAt
-  : Array(UInt8), int, int, list(Reply) -> #reply(Reply, int) | #incomplete | #malformed(string)
-  = { bytes, count, at, items ->
-    if count < 0
-      then #reply(#null, at)
-      else if count == 0 then #reply(#array(list.reverse(items)), at) else
-        match replyAt(bytes, at)
-          | #reply(item, after) -> arrayAt(bytes, count - 1, after, [item, ...items])
-          | other -> other
-  }
+def arrayAt: Array(UInt8), int, int, list(Reply) -> Found = { bytes, count, at, items ->
+  if count < 0
+    then #reply(#null, at)
+    else if count == 0 then #reply(#array(list.reverse(items)), at) else
+      match replyAt(bytes, at)
+        | #reply(item, after) -> arrayAt(bytes, count - 1, after, [item, ...items])
+        | other -> other
+}
 
---| The reply at the front of `bytes`, with how many bytes it took; or `#incomplete` when they hold
-  only part of one, so that the caller reads more and tries again.
-export def parse: Array(UInt8) -> Parsed = { bytes ->
-  if array.isEmpty(bytes) then #incomplete else replyAt(bytes, 0)
+--| The reply at `start` in `bytes`, and where the next one starts; or `#incomplete` when they hold
+  only part of one, with how many bytes it needs, as far as they say.
+export def parse: Array(UInt8), int -> Parsed = { bytes, start ->
+  match replyAt(bytes, start)
+    | #reply(reply, end) -> #some(reply, end)
+    | #incomplete(end) -> #incomplete(end - start)
+    | #malformed(why) -> #malformed(why)
 }

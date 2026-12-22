@@ -17,7 +17,7 @@ That adds `(package = "nanyx.redis", version = "0.5")` to the manifest's `depend
 `nanyx.lock` and downloads it. A script names it in an `::install` line instead:
 
 ```nanyx
-::install nanyx.redis 0.5.0
+::install nanyx.redis 0.6.0
 ```
 
 ## Use
@@ -26,7 +26,7 @@ Code that uses Redis requires the `Redis` context, and `connect` provides it. A 
 counts its visits:
 
 ```nanyx
-::install nanyx.redis 0.5.0
+::install nanyx.redis 0.6.0
 ::host nanyx.http.host
 
 module main
@@ -75,7 +75,7 @@ function with `Redis` over it, and `redis.close(client)` closes it.
 answers, so code that uses the client is tested with no Redis running and no network:
 
 ```nanyx
-::install nanyx.redis 0.5.0
+::install nanyx.redis 0.6.0
 
 import (
   nanyx.redis/fake as fake

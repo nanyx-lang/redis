@@ -223,14 +223,14 @@ def answerAll
     Array(UInt8)
     -> (Array(UInt8), Map(string, Value), Array(UInt8))
   = { kept, incoming, written ->
-    match resp.parse(incoming)
-      | #incomplete -> (written, kept, incoming)
+    match resp.parse(incoming, 0)
+      | #incomplete(_) -> (written, kept, incoming)
       | #malformed(_) -> (
         Array[...written, ...resp.encodeReply(#error("ERR Protocol error"))]
         kept
         Array[]
       )
-      | #reply(command, used) ->
+      | #some(command, used) ->
         def (reply, after) =
           match command
             | #array(items) ->
