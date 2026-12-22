@@ -79,7 +79,7 @@ def lineEnd: Array(UInt8), int -> #some(int) | #notFound = { bytes, from ->
 
 --| The text of the bytes of `bytes` from `from` up to `to`.
 def textBetween: Array(UInt8), int, int -> #some(string) | #invalidUtf8 = { bytes, from, to ->
-  string.fromUtf8(array.take(array.skip(bytes, from), to - from))
+  string.fromUtf8(bytes \array.slice(from..<to) \Slice.toArray)
 }
 
 --| The reply at `at` in `bytes`, and where it ends, or that it isn't all there yet.
@@ -127,7 +127,7 @@ def bulkAt
       then #reply(#null, at)
       else if array.length(bytes) < at + length + 2
         then #incomplete
-        else #reply(#bulk(array.take(array.skip(bytes, at), length)), at + length + 2)
+        else #reply(#bulk(bytes \array.slice(at..<at + length) \Slice.toArray), at + length + 2)
   }
 
 --| The array of `count` replies from `at`, after `items`, the ones read, last first; or the null array
